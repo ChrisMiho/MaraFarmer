@@ -150,6 +150,24 @@ describe("View", function()
 		assert.equal(2, counts[0])
 	end)
 
+	it("lists what older runs gathered, count only", function()
+		Run.Enter(db, T, "Me", false)
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		db.open.loot = nil
+		local session = View.DefaultSession(db, T + 10)
+		local v = View.Loot(db, T + 10, session)
+		assert.equal("Thick Leather", v.items[1].name)
+		assert.equal("4", v.items[1].n)
+		assert.equal("-", v.items[1].total)
+		assert.equal("-", v.items[1].each)
+		local skin
+		for _, row in ipairs(View.Sources(db, T + 10, session, { skin = true }).rows) do
+			if row.key == "skin" then skin = row end
+		end
+		assert.equal("4", skin.expand[1].n)
+		assert.equal("-", skin.expand[1].gold)
+	end)
+
 	it("lists the session's runs with a split per route boss", function()
 		clear(T, 240, 5000)
 		clear(T + 600, 200, 7000)

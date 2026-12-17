@@ -102,14 +102,16 @@ function Stats.Rows(buckets, total, known)
 	return rows
 end
 
--- A run's loot as { [id] = { name, q, n, v, w, wt, b, k } }: run.loot when it has one,
--- otherwise the notable items of a run saved before loot was kept (worth as if
--- picked up now, at the 5% cut).
+-- A run's loot as { [id] = { name, q, n, v, w, wt, b, k } }: run.loot when it has one.
+-- A run saved before loot was kept has only its notable items (worth as if picked
+-- up now, at the 5% cut) and its gather tallies, which are by name and have no
+-- price: those come as count-only entries keyed by name (v, w and wt 0,
+-- countOnly = true), so they add to counts and never to gold.
 local function RunLoot(run)
 	if run.loot then
 		return run.loot
 	end
-	local out = {}
+	local out, byName = {}, {}
 	for _, item in ipairs(run.items) do
 		local key = item.id or item.name
 		local worth = Run.Worth(item)
@@ -117,27 +119,47 @@ local function RunLoot(run)
 		if not entry then
 			entry = { name = item.name, q = item.quality, n = 0, v = item.value or 0, w = worth, wt = 0 }
 			out[key] = entry
+			byName[item.name] = entry
 		end
 		entry.n = entry.n + item.count
 		entry.w = worth
 		entry.wt = entry.wt + worth * item.count
 	end
+	for kind, tally in pairs(run.gather or {}) do
+		for name, count in pairs(tally) do
+			local entry = byName[name]
+			if entry then
+				-- A notable gathered item is in both lists: the tally has them all.
+				entry.n, entry.k = math.max(entry.n, count), entry.k or kind
+			else
+				entry = { name = name, n = count, v = 0, w = 0, wt = 0, k = kind, countOnly = true }
+				out[name], byName[name] = entry, entry
+			end
+		end
+	end
 	return out
 end
 
--- Adds one run's loot into the totals `loot` (and `byKind`, ids per profession).
-local function AddLoot(loot, byKind, run)
+-- Adds one run's loot into the totals `loot`, merging entries of the same name
+-- (`names` maps a name to its key), so an item counted by name in an older run
+-- and by id in a newer one is one entry, under its id.
+local function AddLoot(loot, names, run)
 	for id, mine in pairs(RunLoot(run)) do
-		local entry = loot[id]
+		local key = loot[id] and id or names[mine.name]
+		local entry = key and loot[key]
 		if not entry then
-			entry = { name = mine.name, q = mine.q, n = 0, v = mine.v, wt = 0, b = mine.b, k = mine.k }
-			loot[id] = entry
+			entry = { name = mine.name, n = 0, v = 0, w = 0, wt = 0, countOnly = true }
+			key = id
+			loot[key] = entry
+		elseif type(key) == "string" and type(id) == "number" then
+			loot[key], loot[id], key = nil, entry, id
 		end
+		names[mine.name] = key
 		entry.n = entry.n + mine.n
 		entry.wt = entry.wt + (mine.wt or mine.w * mine.n)
-		entry.w = mine.w
-		if mine.k and byKind[mine.k] then
-			byKind[mine.k][id] = true
+		entry.k = entry.k or mine.k
+		if not mine.countOnly then
+			entry.q, entry.v, entry.w, entry.b, entry.countOnly = mine.q, mine.v, mine.w, mine.b, nil
 		end
 	end
 end
@@ -156,7 +178,8 @@ end
 --   trashTotal, pulls, combat, deaths
 --   bosses[id] = { name, kills, sumAt, bestAt, fights, sumFight, bestFight }
 --   avgMarket, marketInsidePerHour; loot[id] = { name, q, n, v, w, wt, b, k } over the runs,
---   lootByKind[profession key] = { [id] = true }
+--   lootByKind[profession key] = { [id] = true }; a loot entry with countOnly has no
+--   known price (gathered in a run saved before loot was kept)
 --   trash[npcID] = corpses looted, items[itemID] = { name, quality, count, value }
 function Stats.Compute(db, now, sessionID)
 	local s = {
@@ -175,7 +198,7 @@ function Stats.Compute(db, now, sessionID)
 		s.lootByKind[entry.key] = {}
 	end
 	local sumClear, cycles, sumCycle = 0, 0, 0
-	local spans, previous = {}, nil
+	local spans, previous, lootNames = {}, nil, {}
 
 	for _, run in ipairs(Stats.Runs(db, sessionID)) do
 		s.runs = s.runs + 1
@@ -276,7 +299,7 @@ function Stats.Compute(db, now, sessionID)
 			end
 			entry.count = entry.count + item.count
 		end
-		AddLoot(s.loot, s.lootByKind, run)
+		AddLoot(s.loot, lootNames, run)
 	end
 
 	-- The session being played keeps running until its next run starts: the
@@ -294,6 +317,12 @@ function Stats.Compute(db, now, sessionID)
 	end
 	for _, span in pairs(spans) do
 		s.elapsed = s.elapsed + (span.to - span.from)
+	end
+
+	for id, entry in pairs(s.loot) do
+		if entry.k and s.lootByKind[entry.k] then
+			s.lootByKind[entry.k][id] = true
+		end
 	end
 
 	if s.clears > 0 then

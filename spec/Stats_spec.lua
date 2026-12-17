@@ -91,6 +91,29 @@ describe("Stats", function()
 		assert.is_nil(s.lootByKind.herb[20])
 	end)
 
+	it("counts what older runs gathered, without a value, merged by name", function()
+		Run.Enter(db, T, "Me", false)
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		Run.Money(db, T + 50, 100, false) -- an empty run is not kept
+		Run.Finish(db, T + 100)
+		Run.Enter(db, T + 600, "Me", false)
+		Run.Loot(db, T + 610, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 150, kind = "skin" })
+		local new = db.open.loot[4304].wt
+		db.runs[1].loot = nil -- saved before loot was kept
+		local s = Stats.Compute(db, T + 700)
+		local found
+		for key, entry in pairs(s.loot) do
+			if entry.name == "Thick Leather" then
+				assert.is_nil(found, "one entry per name")
+				found = key
+			end
+		end
+		assert.equal(4304, found)
+		assert.equal(7, s.loot[4304].n)
+		assert.equal(new, s.loot[4304].wt)
+		assert.is_true(s.lootByKind.skin[4304])
+	end)
+
 	it("is empty, not nil, with no runs", function()
 		local r = Stats.Records(db, T)
 		assert.equal(0, r.lifetime.runs)

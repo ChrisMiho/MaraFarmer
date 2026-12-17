@@ -310,17 +310,11 @@ local function Expand(s, key)
 		end
 		table.sort(list, ByValue)
 	elseif Data.Gathering(key) then
-		local named = {}
 		for id in pairs(s.lootByKind[key] or {}) do
 			local e = s.loot[id]
-			named[e.name] = true
-			list[#list + 1] = { name = e.name, q = e.q, n = tostring(e.n), gold = Money(e.wt), value = e.wt }
-		end
-		-- Runs saved before loot was kept only counted what was gathered.
-		for name, count in pairs(s.gather[key] or {}) do
-			if not named[name] then
-				list[#list + 1] = { name = name, n = tostring(count), gold = "-", value = 0 }
-			end
+			list[#list + 1] = {
+				name = e.name, q = e.q, n = tostring(e.n), gold = e.countOnly and "-" or Money(e.wt), value = e.wt,
+			}
 		end
 		table.sort(list, ByValue)
 	else
@@ -363,7 +357,8 @@ local function Priced(entry)
 	return "vendor"
 end
 
--- Loot: items (most valuable first: id, name, q, n, each, total, value, priced),
+-- Loot: items (most valuable first: id, name, q, n, each, total, value, priced;
+-- each, total and priced are "-" for an item gathered in an older run, which has no price),
 -- quality = { q, label, count, n, share } and cash (vendored, spent, destroyed,
 -- destroyedValue).
 function View.Loot(db, now, sessionID)
@@ -371,8 +366,9 @@ function View.Loot(db, now, sessionID)
 	local v = { items = {}, quality = {}, empty = s.runs == 0 or nil }
 	for id, e in pairs(s.loot) do
 		v.items[#v.items + 1] = {
-			id = id, name = e.name, q = e.q or 1, n = tostring(e.n), each = Money(e.w), total = Money(e.wt),
-			value = e.wt, priced = Priced(e),
+			id = id, name = e.name, q = e.q or 1, n = tostring(e.n), value = e.wt,
+			each = e.countOnly and "-" or Money(e.w), total = e.countOnly and "-" or Money(e.wt),
+			priced = e.countOnly and "-" or Priced(e),
 		}
 	end
 	table.sort(v.items, ByValue)
