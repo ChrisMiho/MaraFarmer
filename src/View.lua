@@ -170,14 +170,18 @@ local function Bar(run)
 end
 
 -- The glance panel. { empty = true } with no runs; outside a run only perHour
--- and delta. split.best marks a best time shown before any kill.
+-- (and perHourValue, copper, for counting it up) and delta. split.best marks a
+-- best time shown before any kill. runValue is runGold in copper.
 function View.Panel(db, now)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
 	end
 	local s = Stats.Compute(db, now, View.DefaultSession(db))
 	local all = Stats.Compute(db, now)
-	local p = { perHour = PerHour(s.marketPerHour), delta = Delta(s.marketPerHour, all.marketPerHour) }
+	local p = {
+		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
+		delta = Delta(s.marketPerHour, all.marketPerHour),
+	}
 	local run = db.open
 	if not run then
 		return p
@@ -190,7 +194,7 @@ function View.Panel(db, now)
 	end
 	p.runID, p.title = run.id, "MARAUDON - RUN " .. number
 	p.timer, p.cleared = ns.Duration(Run.Time(run, now)), run.clearAt ~= nil
-	p.runGold, p.est = Money(Run.Market(run)), Run.Market(run) > Run.Gold(run)
+	p.runGold, p.runValue, p.est = Money(Run.Market(run)), Run.Market(run), Run.Market(run) > Run.Gold(run)
 	p.vendorOnly = Money(Run.Gold(run))
 	p.split = PanelSplit(db, run)
 	p.bar = Bar(run)

@@ -245,7 +245,7 @@ end
 
 local function Help()
 	ns.Print("version " .. ns.Version())
-	print("  /mf - show or hide the tracker panel;  /mf mini, /mf full - small or detailed view")
+	print("  /mf - show or hide the tracker panel;  /mf full - open the window")
 	print("  /mf stats - all-time numbers;  /mf session - this session's")
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
@@ -265,8 +265,10 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	local db = ns.db
 	if command == "" then
 		ns.UI.Toggle()
-	elseif command == "mini" or command == "full" or command == "more" or command == "less" then
-		ns.UI.SetCompact(command == "mini" or command == "less")
+	elseif command == "full" or command == "more" then
+		if ns.Window then
+			ns.Window.Toggle()
+		end
 	elseif command == "stats" then
 		PrintStats(false)
 	elseif command == "session" then

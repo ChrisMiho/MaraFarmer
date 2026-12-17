@@ -288,8 +288,16 @@ local function RecordItem(link, count, retried, source, gathering)
 		kind = gathering or nil,
 		source = source,
 	}
-	Run.Loot(ns.db, ns.Now(), item)
+	local run = Run.Loot(ns.db, ns.Now(), item)
 	local worth = Run.Worth(item)
+	if run and ns.UI then
+		-- The bucket Run.Loot put it in: the gathering kind, else where it dropped.
+		-- Protected: a drawing error must not cost the sound or the junk check below.
+		ns.Protect(ns.UI.Gained, item.kind or item.source or "other", worth * count)
+		if item.quality >= Run.KEEP_QUALITY or worth * count >= Run.KEEP_WORTH then
+			ns.Protect(ns.UI.Drop, item, worth)
+		end
+	end
 	ns.Debug("loot", item.name, "x" .. count, ns.Coins(item.value * count), "ah", tostring(item.ah),
 		"class", tostring(classID), tostring(subclassID), "bind", tostring(bindType), tostring(item.kind), "from", source)
 	local note = worth > item.value and " at auction" or nil
@@ -399,6 +407,9 @@ local function OnMoney()
 		if Run.Money(ns.db, ns.Now(), delta, atMerchant, split) then
 			ns.Debug(atMerchant and "merchant" or "coin", ns.Coins(delta), split
 				and ("boss " .. split.boss .. " mob " .. split.mob .. " other " .. split.other) or "")
+			if not atMerchant and delta > 0 and ns.UI then
+				ns.Protect(ns.UI.Gained, "coin", delta)
+			end
 			Changed()
 		end
 	end

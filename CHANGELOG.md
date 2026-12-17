@@ -5,6 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- A new glance panel in four lines: the run's number and timer (with a tick once
+  cleared), your gold per hour this session against your average, the run's gold and
+  your last boss split against your best, and a bar of where the run's gold came from
+  (hover it for each source and the vendor-only total). Icon buttons reset the
+  instance, open the window and open settings. It takes your faction's colours, counts
+  gold up as it lands, floats a "+12g" chip in the source's colour, flashes a new split
+  green or red, and pops up good drops under the panel. `/mf mini` is gone; `/mf full`
+  opens the window.
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.
