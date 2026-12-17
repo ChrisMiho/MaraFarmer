@@ -34,6 +34,7 @@ read_globals = {
 	"C_AddOns",
 	"C_Item",
 	"C_Timer",
+	"CreateColor",
 	"CreateFrame",
 	"GameTooltip",
 	"GetAddOnMetadata",
