@@ -114,6 +114,39 @@ describe("Stats", function()
 		assert.is_true(s.lootByKind.skin[4304])
 	end)
 
+	it("keeps priced items of the same name apart by id", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 1, name = "Twin", quality = 2, count = 1, value = 100 })
+		Run.Loot(db, T + 2, { id = 2, name = "Twin", quality = 3, count = 2, value = 900 })
+		local s = Stats.Compute(db, T + 10)
+		assert.equal(1, s.loot[1].n)
+		assert.equal(100, s.loot[1].v)
+		assert.equal(2, s.loot[1].q)
+		assert.equal(2, s.loot[2].n)
+		assert.equal(900, s.loot[2].w)
+	end)
+
+	it("has no best drop when the only loot is older runs' gathering", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Money(db, T + 5, 100, false)
+		db.open.gather = { herb = { Peacebloom = 5 } }
+		db.open.loot = nil
+		assert.is_nil(Stats.Records(db, T + 10).bestDrop)
+	end)
+
+	it("counts a drop's runs under its merged entry", function()
+		Run.Enter(db, T, "Me", false)
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		Run.Money(db, T + 50, 100, false)
+		Run.Finish(db, T + 100)
+		db.runs[1].loot = nil
+		Run.Enter(db, T + 600, "Me", false)
+		Run.Loot(db, T + 610, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 150, ah = 9000 })
+		local r = Stats.Records(db, T + 700)
+		assert.equal(4304, r.bestDrop.id)
+		assert.equal(2, r.bestDrop.times)
+	end)
+
 	it("is empty, not nil, with no runs", function()
 		local r = Stats.Records(db, T)
 		assert.equal(0, r.lifetime.runs)

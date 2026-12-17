@@ -140,26 +140,45 @@ local function RunLoot(run)
 	return out
 end
 
--- Adds one run's loot into the totals `loot`, merging entries of the same name
--- (`names` maps a name to its key), so an item counted by name in an older run
--- and by id in a newer one is one entry, under its id.
+-- Adds one run's loot into the totals `loot`. Priced entries stay apart by id.
+-- A count-only entry (an older run's gather tally) merges by name: into any entry
+-- of that name, and a priced entry takes over a count-only one of its name, which
+-- moves to its id. `names` = { any = { [name] = key }, only = { [name] = key of a
+-- still count-only entry } }. entry.times counts the runs the item came from.
 local function AddLoot(loot, names, run)
+	local seen = {}
 	for id, mine in pairs(RunLoot(run)) do
-		local key = loot[id] and id or names[mine.name]
-		local entry = key and loot[key]
-		if not entry then
-			entry = { name = mine.name, n = 0, v = 0, w = 0, wt = 0, countOnly = true }
-			key = id
-			loot[key] = entry
-		elseif type(key) == "string" and type(id) == "number" then
-			loot[key], loot[id], key = nil, entry, id
+		local key = id
+		if not loot[id] then
+			if mine.countOnly then
+				key = names.any[mine.name] or id
+			elseif names.only[mine.name] then
+				local old = names.only[mine.name]
+				loot[id], loot[old] = loot[old], nil
+				if names.any[mine.name] == old then
+					names.any[mine.name] = id
+				end
+			end
 		end
-		names[mine.name] = key
+		names.only[mine.name] = nil
+		local entry = loot[key]
+		if not entry then
+			entry = { name = mine.name, n = 0, v = 0, w = 0, wt = 0, times = 0, countOnly = true }
+			loot[key] = entry
+		end
+		names.any[mine.name] = names.any[mine.name] or key
 		entry.n = entry.n + mine.n
 		entry.wt = entry.wt + (mine.wt or mine.w * mine.n)
 		entry.k = entry.k or mine.k
 		if not mine.countOnly then
 			entry.q, entry.v, entry.w, entry.b, entry.countOnly = mine.q, mine.v, mine.w, mine.b, nil
+		end
+		if entry.countOnly then
+			names.only[mine.name] = key
+		end
+		if not seen[entry] then
+			seen[entry] = true
+			entry.times = entry.times + 1
 		end
 	end
 end
@@ -177,7 +196,7 @@ end
 --   bestClear / bestClearRun, avgClear, lastClear, avgDuration, avgCycle
 --   trashTotal, pulls, combat, deaths
 --   bosses[id] = { name, kills, sumAt, bestAt, fights, sumFight, bestFight }
---   avgMarket, marketInsidePerHour; loot[id] = { name, q, n, v, w, wt, b, k } over the runs,
+--   avgMarket, marketInsidePerHour; loot[id] = { name, q, n, v, w, wt, b, k, times } over the runs,
 --   lootByKind[profession key] = { [id] = true }; a loot entry with countOnly has no
 --   known price (gathered in a run saved before loot was kept)
 --   trash[npcID] = corpses looted, items[itemID] = { name, quality, count, value }
@@ -198,7 +217,7 @@ function Stats.Compute(db, now, sessionID)
 		s.lootByKind[entry.key] = {}
 	end
 	local sumClear, cycles, sumCycle = 0, 0, 0
-	local spans, previous, lootNames = {}, nil, {}
+	local spans, previous, lootNames = {}, nil, { any = {}, only = {} }
 
 	for _, run in ipairs(Stats.Runs(db, sessionID)) do
 		s.runs = s.runs + 1
@@ -428,7 +447,6 @@ function Stats.Records(db, now)
 		end
 	end
 
-	local appeared = {}
 	for _, run in ipairs(Stats.Runs(db)) do
 		if run.clearAt and (not rec.fastestClear or run.clearAt < rec.fastestClear.time) then
 			rec.fastestClear = { time = run.clearAt, runID = run.id, char = run.char }
@@ -447,14 +465,11 @@ function Stats.Records(db, now)
 		if skins > 0 and (not rec.mostSkins or skins > rec.mostSkins.count) then
 			rec.mostSkins = { count = skins, runID = run.id, char = run.char }
 		end
-		for id in pairs(RunLoot(run)) do
-			appeared[id] = (appeared[id] or 0) + 1
-		end
 	end
 
 	for id, entry in pairs(all.loot) do
-		if not rec.bestDrop or entry.w > rec.bestDrop.w then
-			rec.bestDrop = { id = id, name = entry.name, q = entry.q, w = entry.w, times = appeared[id] }
+		if not entry.countOnly and (not rec.bestDrop or entry.w > rec.bestDrop.w) then
+			rec.bestDrop = { id = id, name = entry.name, q = entry.q, w = entry.w, times = entry.times }
 		end
 	end
 	return rec
