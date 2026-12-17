@@ -195,6 +195,27 @@ describe("View", function()
 		assert.is_table(v.vsBest)
 	end)
 
+	it("gives the split timeline each kill's time in seconds", function()
+		clear(T, 240, 5000)
+		clear(T + 600, 200, 7000)
+		local rows = View.Overview(db, T + 900, View.DefaultSession(db, T + 900)).vsBest.rows
+		assert.equal(3, #rows)
+		assert.equal(50, rows[1].thisValue)
+		assert.equal(50, rows[1].bestValue)
+		assert.equal(200, rows[3].thisValue)
+		assert.equal(240, rows[3].bestValue)
+		assert.equal("-0:40", rows[3].delta)
+	end)
+
+	it("has no best times on the timeline before a first clear", function()
+		Run.Enter(db, T, "Me", false)
+		Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
+		local rows = View.Overview(db, T + 60, View.DefaultSession(db, T + 60)).vsBest.rows
+		assert.equal(50, rows[1].thisValue)
+		assert.is_nil(rows[1].bestValue)
+		assert.is_nil(rows[2].thisValue)
+	end)
+
 	it("shows records, with a placeholder until a session qualifies", function()
 		clear(T, 240, 5000)
 		local v = View.Records(db, T + 300)

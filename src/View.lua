@@ -213,13 +213,17 @@ local function GatherText(s)
 	return tostring(total), #parts > 0 and table.concat(parts, ", ") or nil
 end
 
--- This run against the fastest clear before it, split at each route boss.
+-- This run against the fastest clear before it, split at each route boss. Each
+-- row also has thisValue / bestValue, the kill times in seconds, for the timeline.
 local function VsBest(db, run)
 	local best = FastestClear(Stats.Runs(db), run)
 	local rows = {}
 	for _, id in ipairs(Route(db)) do
 		local mine, theirs = Run.Killed(run, id), best and Run.Killed(best, id)
-		local row = { name = Short(id), this = ns.Duration(mine and mine.at), best = ns.Duration(theirs and theirs.at) }
+		local row = {
+			name = Short(id), this = ns.Duration(mine and mine.at), best = ns.Duration(theirs and theirs.at),
+			thisValue = mine and mine.at, bestValue = theirs and theirs.at,
+		}
 		if mine and theirs then
 			row.delta, row.ahead = ns.Signed(mine.at - theirs.at), mine.at < theirs.at
 		end

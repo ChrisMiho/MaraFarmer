@@ -1,0 +1,1300 @@
+local _, ns = ...
+
+-- The window: five tabs (Overview, Sources, Loot, Runs, Records) for the session
+-- picked in the header's dropdown, or all time. Opened from the panel's button,
+-- /mf full or /mf history; it replaced the old History window.
+--
+-- Everything shown comes from src/View.lua, which is tested; this file only places
+-- text and textures, so it is proven in game only. Colours come from the active
+-- theme (src/Theme.lua; its tables are shared, so read-only here) and every draw
+-- inks its text again, so a repaint is a redraw. Fonts, borders and masks come from
+-- src/UI.lua (UI.Kit), so the panel and the window look alike.
+--
+-- Cost: nothing is worked out while the window is hidden, and only the tab in front
+-- is, so Records (every session and run) runs only while its tab is open. Each tab
+-- is a scroll frame whose rows come from pools that every draw reuses.
+--
+-- The session picked is kept in memory only: each opening starts on
+-- View.DefaultSession. The tab last opened is saved (db.hud.tab).
+
+local View, Theme, Anim = ns.View, ns.Theme, ns.Anim
+local Kit = ns.UI.Kit
+local Text, Solid, Ink, Fill, FillAll, Code = Kit.Text, Kit.Solid, Kit.Ink, Kit.Fill, Kit.FillAll, Kit.Code
+
+local Window = {}
+ns.Window = Window
+
+local WIDTH, HEIGHT, PAD = 560, 420, 12
+local INNER = WIDTH - PAD * 2
+local HEADER, TABS, FOOTER = 30, 24, 30
+local TOP, BOTTOM = 10, 6                          -- the panes' margins inside the body
+local VIEW = HEIGHT - HEADER - TABS - FOOTER - 2 - TOP - BOTTOM -- a pane's visible height (2: the rules)
+local ROW, SUB_ROW, GAP = 18, 16, 8
+local TILE_W, TILE_H = (INNER - GAP * 3) / 4, 54
+local LABEL_W, TIMELINE_H = 70, 56                  -- the split timeline
+local CHART_H = 48
+local SHARE_W = 60                                  -- the Sources share bar
+local CELL_H = 50                                   -- a Records cell
+local LOOT_ROWS = 15
+local WHEEL, FADE, THEME_FADE = 40, 0.25, 0.3
+local ARROW_UP, ARROW_DOWN = "Interface\\Buttons\\Arrow-Up-Up", "Interface\\Buttons\\Arrow-Down-Up"
+local MASK_ROUND = "neutral" -- the theme whose crest is a round-masked icon
+local WHITE = { 1, 1, 1 }
+
+local TAB_LIST = {
+	{ key = "overview", label = "Overview" },
+	{ key = "sources", label = "Sources" },
+	{ key = "loot", label = "Loot" },
+	{ key = "runs", label = "Runs" },
+	{ key = "records", label = "Records" },
+}
+
+local SOURCES_NOTE = "Each item counts at the better of vendor and auction (after the 5% cut). "
+	.. "Soulbound items count at vendor. Click a row for what is inside."
+
+local frame, theme
+local w = {}           -- the frame's fixed regions
+local panes = {}       -- built on first view, by tab key
+local current          -- the tab in front
+local selected         -- the session shown: an id or "all"
+local expanded = {}    -- Sources rows opened, by source key
+local Draw = {}        -- each tab's draw, by key: Draw[key](pane, db, now) -> model, height
+
+--------------------------------------------------------------------------
+-- Small helpers
+--------------------------------------------------------------------------
+
+local function HideTip()
+	GameTooltip:Hide()
+end
+
+-- The tooltip of anything with a `tip` function (set per draw) and its `data`.
+local function Enter(self)
+	if self.tip and self.data then
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		self.tip(self.data)
+		GameTooltip:Show()
+	end
+end
+
+local function TipTitle(text)
+	GameTooltip:SetText(text, theme.text[1], theme.text[2], theme.text[3])
+end
+
+local function TipLine(text, c)
+	c = c or theme.muted
+	GameTooltip:AddLine(text, c[1], c[2], c[3], true)
+end
+
+local function TipPair(left, right)
+	local m = theme.muted
+	GameTooltip:AddDoubleLine(left, right, m[1], m[2], m[3], 1, 1, 1)
+end
+
+-- A flat button in the theme's colours; Paint colours its border.
+local function FlatButton(parent, label, width, onClick, tip)
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(width, 18)
+	button.bg = Solid(button, "BACKGROUND")
+	button.bg:SetAllPoints()
+	button.bg:SetColorTexture(1, 1, 1, 0.06)
+	button.edges = Kit.Border(button)
+	button.hover = button:CreateTexture(nil, "HIGHLIGHT")
+	button.hover:SetAllPoints()
+	button.text = Text(button, 10, "CENTER")
+	button.text:SetPoint("CENTER", 0, 0)
+	button.text:SetText(label)
+	button:SetScript("OnClick", function(self)
+		ns.Protect(onClick, self)
+	end)
+	if tip then
+		button.tip, button.data = function(text)
+			TipLine(text, theme.text)
+		end, tip
+		button:SetScript("OnEnter", Enter)
+		button:SetScript("OnLeave", HideTip)
+	end
+	return button
+end
+
+--------------------------------------------------------------------------
+-- Panes: a scroll frame each, with pools of reusable regions
+--------------------------------------------------------------------------
+
+local function Thumb(pane)
+	local range = math.max(0, pane.height - VIEW)
+	if range <= 0 then
+		pane.thumb:Hide()
+		return
+	end
+	local size = math.max(16, VIEW * VIEW / pane.height)
+	local at = math.min(pane.scroll:GetVerticalScroll() or 0, range)
+	pane.thumb:SetHeight(size)
+	pane.thumb:ClearAllPoints()
+	pane.thumb:SetPoint("TOPLEFT", pane.scroll, "TOPRIGHT", 5, -(VIEW - size) * at / range)
+	pane.thumb:Show()
+end
+
+local function Wheel(pane, delta)
+	local range = math.max(0, pane.height - VIEW)
+	local at = (pane.scroll:GetVerticalScroll() or 0) - delta * WHEEL
+	pane.scroll:SetVerticalScroll(math.min(math.max(at, 0), range))
+	Thumb(pane)
+end
+
+local function NewPane(key)
+	local scroll = CreateFrame("ScrollFrame", nil, w.body)
+	scroll:SetPoint("TOPLEFT", w.body, "TOPLEFT", PAD, -TOP)
+	scroll:SetPoint("BOTTOMRIGHT", w.body, "BOTTOMRIGHT", -PAD, BOTTOM)
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetSize(INNER, VIEW)
+	scroll:SetScrollChild(content)
+	local pane = { key = key, scroll = scroll, content = content, pools = {}, height = 0 }
+	pane.thumb = Solid(scroll, "OVERLAY")
+	pane.thumb:SetWidth(3)
+	pane.thumb:Hide()
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta)
+		Wheel(pane, delta)
+	end)
+	scroll:Hide()
+	return pane
+end
+
+local function Pane(key)
+	if not panes[key] then
+		panes[key] = NewPane(key)
+	end
+	return panes[key]
+end
+
+local function Begin(pane)
+	for _, pool in pairs(pane.pools) do
+		pool.used = 0
+	end
+end
+
+-- The next free item of the pool `name`, made by create(pane) when there is none.
+local function Get(pane, name, create)
+	local pool = pane.pools[name]
+	if not pool then
+		pool = { items = {}, used = 0 }
+		pane.pools[name] = pool
+	end
+	pool.used = pool.used + 1
+	local item = pool.items[pool.used]
+	if not item then
+		item = create(pane)
+		pool.items[pool.used] = item
+	end
+	item:Show()
+	return item
+end
+
+local function Finish(pane)
+	for _, pool in pairs(pane.pools) do
+		for i = pool.used + 1, #pool.items do
+			pool.items[i]:Hide()
+		end
+	end
+end
+
+-- Puts a region's top left at (x, y) in the pane, y counting down from the top.
+local function At(pane, region, x, y)
+	region:ClearAllPoints()
+	region:SetPoint("TOPLEFT", pane.content, "TOPLEFT", x, -y)
+end
+
+-- Pool makers, made once each: a texture on `layer`, a font string at `size`.
+local makers = {}
+
+local function Tex(layer)
+	local key = "tex" .. layer
+	makers[key] = makers[key] or function(pane)
+		return Solid(pane.content, layer)
+	end
+	return makers[key]
+end
+
+local function Label(size, justify)
+	local key = "label" .. size .. (justify or "")
+	makers[key] = makers[key] or function(pane)
+		return Text(pane.content, size, justify)
+	end
+	return makers[key]
+end
+
+-- A section header: uppercase accent-2 words and a faint rule to the right.
+local function NewSection(pane)
+	local section = CreateFrame("Frame", nil, pane.content)
+	section:SetSize(INNER, 12)
+	section.text = Text(section, 9)
+	section.text:SetPoint("LEFT")
+	section.line = Solid(section, "ARTWORK")
+	section.line:SetHeight(1)
+	section.line:SetPoint("LEFT", section.text, "RIGHT", 8, 0)
+	section.line:SetPoint("RIGHT")
+	return section
+end
+
+-- A section at the very top (y = 0) has no margin above it.
+local function Section(pane, y, label)
+	y = y > 0 and y + 12 or y
+	local section = Get(pane, "section", NewSection)
+	At(pane, section, 0, y)
+	section.text:SetText(label:upper())
+	Ink(section.text, theme.accent2)
+	Fill(section.line, theme.accent2, 0.25)
+	return y + 18
+end
+
+-- A table row: a button with a faint rule on top, a hover shade and font strings
+-- placed per draw by Row. `size` is the font size of its cells.
+local function RowMaker(size)
+	local key = "row" .. size
+	makers[key] = makers[key] or function(pane)
+		local row = CreateFrame("Button", nil, pane.content)
+		row:SetSize(INNER, ROW)
+		row.size = size
+		row.line = Solid(row, "BACKGROUND")
+		row.line:SetPoint("TOPLEFT")
+		row.line:SetPoint("TOPRIGHT")
+		row.line:SetHeight(1)
+		local hover = row:CreateTexture(nil, "HIGHLIGHT")
+		hover:SetAllPoints()
+		hover:SetColorTexture(1, 1, 1, 0.04)
+		row.cells = {}
+		-- Rows take the mouse for tooltips and clicks, so they pass the wheel on.
+		row:EnableMouseWheel(true)
+		row:SetScript("OnMouseWheel", function(_, delta)
+			Wheel(pane, delta)
+		end)
+		row:SetScript("OnEnter", Enter)
+		row:SetScript("OnLeave", HideTip)
+		return row
+	end
+	return makers[key]
+end
+
+-- Places a row and lays its cells out by `columns` ({ x, width, justify }), blank
+-- and in the text colour. Returns the row; the caller fills the cells.
+local function Row(pane, pool, y, height, columns, size)
+	local row = Get(pane, pool, RowMaker(size or 11))
+	row:SetHeight(height or ROW)
+	At(pane, row, 0, y)
+	row.tip, row.data = nil, nil
+	row:SetScript("OnClick", nil)
+	Fill(row.line, WHITE, 0.04)
+	for i, col in ipairs(columns) do
+		local fs = row.cells[i]
+		if not fs then
+			fs = Text(row, row.size)
+			row.cells[i] = fs
+		end
+		fs:ClearAllPoints()
+		fs:SetPoint("LEFT", row, "LEFT", col[1], 0)
+		fs:SetWidth(col[2])
+		fs:SetJustifyH(col[3] or "RIGHT")
+		fs:SetText("")
+		Ink(fs, theme.text)
+		fs:Show()
+	end
+	for i = #columns + 1, #row.cells do
+		row.cells[i]:Hide()
+	end
+	return row
+end
+
+-- A header row: the column names, small, muted and uppercase; no mouse.
+local function Head(pane, y, columns)
+	local row = Row(pane, "head", y, 14, columns, 9)
+	row:EnableMouse(false)
+	row.line:Hide()
+	for i, col in ipairs(columns) do
+		row.cells[i]:SetText((col[4] or ""):upper())
+		Ink(row.cells[i], theme.muted)
+	end
+	return y + 14
+end
+
+local function Colour(key)
+	return theme.bar[key] or theme.bar.other
+end
+
+--------------------------------------------------------------------------
+-- Overview
+--------------------------------------------------------------------------
+
+local function NewTile(pane)
+	local tile = CreateFrame("Frame", nil, pane.content)
+	tile.bg = Solid(tile, "BACKGROUND")
+	tile.bg:SetAllPoints()
+	tile.bg:SetColorTexture(1, 1, 1, 0.035)
+	FillAll(Kit.Border(tile), WHITE, 0.05)
+	tile.label = Text(tile, 9)
+	tile.label:SetPoint("TOPLEFT", 8, -7)
+	tile.value = Text(tile, 16)
+	tile.est = Text(tile, 8)
+	tile.est:SetText("est")
+	tile.arrow = tile:CreateTexture(nil, "OVERLAY")
+	tile.arrow:SetSize(12, 12)
+	tile.arrow:SetPoint("BOTTOMLEFT", 5, 5)
+	tile.sub = Text(tile, 10)
+	return tile
+end
+
+local function DrawTile(tile, t, width)
+	tile.label:SetText(t.label:upper())
+	Ink(tile.label, theme.muted)
+	tile.value:SetFont(Kit.FONT, t.hero and 24 or 16)
+	tile.value:ClearAllPoints()
+	tile.value:SetPoint("TOPLEFT", 8, t.hero and -17 or -19)
+	tile.value:SetText(t.value or "-")
+	Ink(tile.value, theme.text)
+	tile.est:ClearAllPoints()
+	tile.est:SetPoint("TOPLEFT", tile.value, "TOPLEFT", tile.value:GetStringWidth() + 2, 1)
+	Ink(tile.est, theme.muted)
+	tile.est:SetShown(t.est and true or false)
+
+	local sub = t.sub or ""
+	tile.sub:ClearAllPoints()
+	if t.delta then
+		local c = t.delta.up and theme.pos or theme.neg
+		tile.arrow:SetTexture(t.delta.up and ARROW_UP or ARROW_DOWN)
+		tile.arrow:SetVertexColor(c[1], c[2], c[3])
+		tile.arrow:Show()
+		sub = Code(c) .. t.delta.pct .. " vs avg|r" .. (t.sub and ("   " .. t.sub) or "")
+		tile.sub:SetPoint("LEFT", tile.arrow, "RIGHT", 1, 0)
+		tile.sub:SetWidth(width - 30)
+	else
+		tile.arrow:Hide()
+		tile.sub:SetPoint("BOTTOMLEFT", 8, 6)
+		tile.sub:SetWidth(width - 16)
+	end
+	tile.sub:SetText(sub)
+	Ink(tile.sub, theme.muted)
+end
+
+local function Tiles(pane, y, tiles)
+	local col, top = 0, y
+	for _, t in ipairs(tiles) do
+		local span = t.hero and 2 or 1
+		if col + span > 4 then
+			col, top = 0, top + TILE_H + GAP
+		end
+		local width = TILE_W * span + GAP * (span - 1)
+		local tile = Get(pane, "tile", NewTile)
+		tile:SetSize(width, TILE_H)
+		At(pane, tile, col * (TILE_W + GAP), top)
+		DrawTile(tile, t, width)
+		col = col + span
+	end
+	return top + TILE_H
+end
+
+-- Two tracks, the best run above this one, each cut at its route-boss kills, with
+-- each boss's time and split (against the best) in a column underneath.
+local function Timeline(pane, y, vs)
+	local rows, track = vs.rows, INNER - LABEL_W
+	local max = 60
+	for _, row in ipairs(rows) do
+		max = math.max(max, row.thisValue or 0, row.bestValue or 0)
+	end
+	max = max * 1.04
+	local function X(seconds)
+		return LABEL_W + math.floor(seconds / max * track + 0.5)
+	end
+	local function Track(top, label, field, c, alpha)
+		local text = Get(pane, "tlLabel", Label(10))
+		At(pane, text, 0, top - 1)
+		text:SetText(label)
+		Ink(text, theme.muted)
+		local bg = Get(pane, "tlTrack", Tex("BORDER"))
+		At(pane, bg, LABEL_W, top)
+		bg:SetSize(track, 8)
+		Fill(bg, WHITE, 0.05)
+		local times = {}
+		for _, row in ipairs(rows) do
+			times[#times + 1] = row[field]
+		end
+		table.sort(times)
+		local prev = 0
+		for _, at in ipairs(times) do
+			local seg = Get(pane, "tlSeg", Tex("ARTWORK"))
+			At(pane, seg, X(prev), top)
+			seg:SetSize(math.max(1, X(at) - X(prev) - 2), 8)
+			Fill(seg, c, alpha)
+			local mark = Get(pane, "tlMark", Tex("OVERLAY"))
+			At(pane, mark, X(at) - 1, top - 2)
+			mark:SetSize(2, 12)
+			Fill(mark, theme.text, 0.8)
+			prev = at
+		end
+	end
+	Track(y, vs.bestLabel, "bestValue", theme.money.gold, 0.55)
+	Track(y + 14, vs.thisLabel, "thisValue", theme.accent2, 1)
+
+	local width = track / math.max(1, #rows)
+	for i, row in ipairs(rows) do
+		local x = LABEL_W + math.floor((i - 1) * width)
+		local name = Get(pane, "tlName", Label(10))
+		At(pane, name, x, y + 30)
+		name:SetWidth(width - 4)
+		name:SetText(row.name)
+		Ink(name, theme.muted)
+		local time = Get(pane, "tlTime", Label(11))
+		At(pane, time, x, y + 42)
+		time:SetWidth(width - 4)
+		local delta = row.delta and ("  " .. Code(row.ahead and theme.pos or theme.neg) .. row.delta .. "|r") or ""
+		time:SetText(row.this .. delta)
+		Ink(time, theme.text)
+	end
+	return y + TIMELINE_H
+end
+
+local function NewBar(pane)
+	local bar = CreateFrame("Button", nil, pane.content)
+	bar.fill = bar:CreateTexture(nil, "ARTWORK")
+	bar.fill:SetPoint("BOTTOMLEFT")
+	bar.fill:SetPoint("BOTTOMRIGHT")
+	bar:EnableMouseWheel(true)
+	bar:SetScript("OnMouseWheel", function(_, delta)
+		Wheel(pane, delta)
+	end)
+	bar:SetScript("OnEnter", Enter)
+	bar:SetScript("OnLeave", HideTip)
+	return bar
+end
+
+local function BarTip(r)
+	TipTitle("Run " .. r.label)
+	TipPair("Gold", r.gold)
+	if r.best then
+		TipLine("Richest run here", theme.money.gold)
+	end
+	if r.open then
+		TipLine("In progress", theme.accent)
+	end
+end
+
+-- A bar per run: the richest in gold (tagged "richest"), the open run in the
+-- accent colour. With more runs than pixels, the latest that fit.
+local function Chart(pane, y, runs)
+	local n = #runs
+	local first = math.max(1, n - INNER + 1)
+	local count = n - first + 1
+	local gap = count <= 40 and 3 or (count <= 120 and 1 or 0)
+	local width = math.max(1, math.min(28, math.floor((INNER - gap * (count - 1)) / count)))
+	local top, x = y + 12, 0
+	for i = first, n do
+		local r = runs[i]
+		local bar = Get(pane, "bar", NewBar)
+		bar:SetSize(width, CHART_H)
+		At(pane, bar, x, top)
+		bar.fill:SetHeight(math.max(2, math.floor(r.height * CHART_H + 0.5)))
+		local c = r.best and theme.money.gold or (r.open and theme.accent or theme.accent2)
+		Anim.Gradient(bar.fill, "VERTICAL", { c[1], c[2], c[3], 0.35 }, { c[1], c[2], c[3], 1 })
+		bar.tip, bar.data = BarTip, r
+		if r.best then
+			local tag = Get(pane, "tag", Label(9))
+			tag:ClearAllPoints()
+			if x < 20 then
+				tag:SetPoint("BOTTOMLEFT", bar.fill, "TOPLEFT", 0, 2)
+			elseif x > INNER - 40 then
+				tag:SetPoint("BOTTOMRIGHT", bar.fill, "TOPRIGHT", 0, 2)
+			else
+				tag:SetPoint("BOTTOM", bar.fill, "TOP", 0, 2)
+			end
+			tag:SetText("richest")
+			Ink(tag, theme.money.gold)
+		end
+		x = x + width + gap
+	end
+	local bottom = top + CHART_H + 3
+	if n > 0 then
+		local left = Get(pane, "axis", Label(9, "LEFT"))
+		At(pane, left, 0, bottom)
+		left:SetText(runs[first].label)
+		Ink(left, theme.muted)
+		if n > first then
+			local right = Get(pane, "axis", Label(9, "LEFT"))
+			right:ClearAllPoints()
+			right:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", math.max(x - gap, 24), -bottom)
+			right:SetText(runs[n].label)
+			Ink(right, theme.muted)
+		end
+	end
+	return bottom + 12
+end
+
+function Draw.overview(pane, db, now)
+	local v = View.Overview(db, now, selected)
+	if v.empty then
+		return v, 0
+	end
+	local y = Tiles(pane, 0, v.tiles)
+	if #v.vsBest.rows > 0 then
+		y = Section(pane, y, "This run vs your best run")
+		y = Timeline(pane, y, v.vsBest)
+	end
+	y = Section(pane, y, selected == "all" and "Gold per run, all time" or "Gold per run this session")
+	return v, Chart(pane, y, v.chart.runs)
+end
+
+--------------------------------------------------------------------------
+-- Sources
+--------------------------------------------------------------------------
+
+-- x, width, justify, heading. The first column leaves room for the colour dot.
+local SOURCE_COLUMNS = {
+	{ 14, 112, "LEFT", "Source" }, { 128 + SHARE_W + 4, 36, "LEFT", "" }, { 228, 72, nil, "Session" },
+	{ 300, 64, nil, "Per run" }, { 364, 64, nil, "Per hour" }, { 428, 40, nil, "Count" }, { 468, 68, nil, "Each" },
+}
+local SOURCE_HEAD = {
+	{ 0, 126, "LEFT", "Source" }, { 128, 100, "LEFT", "Share" }, SOURCE_COLUMNS[3], SOURCE_COLUMNS[4],
+	SOURCE_COLUMNS[5], SOURCE_COLUMNS[6], SOURCE_COLUMNS[7],
+}
+local DETAIL_COLUMNS = {
+	{ 22, 104, "LEFT" }, { 128, 100, "LEFT" }, { 228, 72 }, { 300, 64 }, { 364, 64 }, { 428, 40 }, { 468, 68 },
+}
+
+local function SourceTip(r)
+	TipTitle(r.label)
+	TipPair("Value", r.gold)
+	TipPair("Vendor only", r.vendor)
+	if r.eachLabel then
+		TipPair("Each (" .. r.eachLabel .. ")", r.each)
+	end
+	if r.expand then
+		TipLine(expanded[r.key] and "Click to close" or "Click for what is inside")
+	end
+end
+
+local function ToggleSource(row)
+	local r = row.data
+	if r and r.expand then
+		expanded[r.key] = not expanded[r.key] or nil
+		Window.Refresh()
+	end
+end
+
+-- The extra parts of a source row: colour dot and share bar.
+local function SourceRow(pane, y, r)
+	local row = Row(pane, "source", y, ROW, SOURCE_COLUMNS)
+	if not row.dot then
+		row.dot = Solid(row, "ARTWORK")
+		row.dot:SetSize(8, 8)
+		row.dot:SetPoint("LEFT", row, "LEFT", 0, 0)
+		row.shareBg = Solid(row, "BORDER")
+		row.shareBg:SetSize(SHARE_W, 5)
+		row.shareBg:SetPoint("LEFT", row, "LEFT", 128, 0)
+		row.share = Solid(row, "ARTWORK")
+		row.share:SetHeight(5)
+		row.share:SetPoint("LEFT", row.shareBg, "LEFT")
+	end
+	local c = Colour(r.colourKey)
+	Fill(row.dot, c)
+	Fill(row.shareBg, WHITE, 0.06)
+	row.share:SetWidth(math.max(1, r.share * SHARE_W))
+	Fill(row.share, c)
+	local more = r.expand and ("  " .. Code(theme.muted) .. (expanded[r.key] and "-" or "+") .. "|r") or ""
+	local cells = row.cells
+	cells[1]:SetText(r.label .. more)
+	cells[2]:SetText(r.pct)
+	Ink(cells[2], theme.muted)
+	cells[3]:SetText(r.gold)
+	cells[4]:SetText(r.perRun)
+	cells[5]:SetText(r.perHour)
+	cells[6]:SetText(r.count)
+	cells[7]:SetText(r.each)
+	Ink(cells[7], theme.muted)
+	row.tip, row.data = SourceTip, r
+	row:SetScript("OnClick", ToggleSource)
+	return row
+end
+
+-- One line of what a source holds: a boss, a mob or a material.
+local function Detail(pane, y, key, e)
+	local row = Row(pane, "detail", y, SUB_ROW, DETAIL_COLUMNS, 10)
+	row.line:Hide()
+	local cells = row.cells
+	for _, fs in ipairs(cells) do
+		Ink(fs, theme.muted)
+	end
+	cells[1]:SetText(e.name)
+	if key == "boss" then
+		cells[2]:SetText("best " .. e.bestFight .. ", avg " .. e.avgFight)
+		cells[6]:SetText(e.kills)
+	elseif key == "mob" then
+		cells[6]:SetText(e.count)
+	else
+		cells[1]:SetTextColor(Kit.QualityColour(e.q or 1))
+		cells[3]:SetText(e.gold)
+		cells[6]:SetText(e.n)
+	end
+end
+
+local function NewNote(pane)
+	local fs = Text(pane.content, 10)
+	fs:SetWordWrap(true)
+	fs:SetWidth(INNER)
+	return fs
+end
+
+function Draw.sources(pane, db, now)
+	local me = ns.Call(UnitName, "player")
+	local v = View.Sources(db, now, selected, me and db.profs[me])
+	if v.empty then
+		return v, 0
+	end
+	local y = Head(pane, 0, SOURCE_HEAD)
+	for _, r in ipairs(v.rows) do
+		SourceRow(pane, y, r)
+		y = y + ROW
+		if r.expand and expanded[r.key] then
+			if #r.expand == 0 then
+				local none = Get(pane, "none", Label(10))
+				At(pane, none, 22, y + 2)
+				none:SetText("Nothing yet")
+				Ink(none, theme.muted)
+				y = y + SUB_ROW
+			end
+			for _, e in ipairs(r.expand) do
+				Detail(pane, y, r.key, e)
+				y = y + SUB_ROW
+			end
+			y = y + 4
+		end
+	end
+	local total = Row(pane, "total", y, ROW + 2, SOURCE_COLUMNS)
+	Fill(total.line, theme.accent2, 0.4)
+	total.cells[1]:SetText(v.total.label)
+	total.cells[3]:SetText(v.total.gold)
+	total.cells[4]:SetText(v.total.perRun)
+	total.cells[5]:SetText(v.total.perHour)
+	total:EnableMouse(false)
+	y = y + ROW + 10
+	local note = Get(pane, "note", NewNote)
+	At(pane, note, 0, y)
+	note:SetText(SOURCES_NOTE)
+	Ink(note, theme.muted)
+	return v, y + 28
+end
+
+--------------------------------------------------------------------------
+-- Loot
+--------------------------------------------------------------------------
+
+local LOOT_COLUMNS = {
+	{ 0, 226, "LEFT", "Item" }, { 228, 40, nil, "Count" }, { 270, 76, nil, "Each" }, { 348, 76, nil, "Total" },
+	{ 426, 110, nil, "Priced at" },
+}
+local CASH_COLUMNS = { { 0, 300, "LEFT" }, { 300, INNER - 300 } }
+
+local function ItemTip(e)
+	if type(e.id) == "number" and GameTooltip.SetItemByID then
+		GameTooltip:SetItemByID(e.id)
+	else
+		TipTitle(e.name)
+	end
+end
+
+local function QualityBar(pane, y, quality)
+	local x = 0
+	for _, q in ipairs(quality) do
+		local seg = Get(pane, "qual", Tex("ARTWORK"))
+		local width = math.floor(q.share * INNER + 0.5)
+		if width > 0 then
+			At(pane, seg, x, y)
+			seg:SetSize(width, 10)
+			seg:SetColorTexture(Kit.QualityColour(q.q))
+			x = x + width
+		else
+			seg:Hide()
+		end
+	end
+	-- The legend: a dot, the quality and its count, spaced by their widths.
+	local left = 0
+	for _, q in ipairs(quality) do
+		local dot = Get(pane, "qualDot", Tex("ARTWORK"))
+		At(pane, dot, left, y + 17)
+		dot:SetSize(6, 6)
+		dot:SetColorTexture(Kit.QualityColour(q.q))
+		local text = Get(pane, "qualText", Label(10))
+		At(pane, text, left + 9, y + 15)
+		text:SetText(q.label .. " " .. q.n)
+		Ink(text, theme.muted)
+		left = left + 9 + text:GetStringWidth() + 14
+	end
+	return y + 30
+end
+
+function Draw.loot(pane, db, now)
+	local v = View.Loot(db, now, selected)
+	if v.empty then
+		return v, 0
+	end
+	local y = Section(pane, 0, selected == "all" and "Most valuable items, all time"
+		or "Most valuable items this session")
+	y = Head(pane, y, LOOT_COLUMNS)
+	for i = 1, math.min(#v.items, LOOT_ROWS) do
+		local e = v.items[i]
+		local row = Row(pane, "item", y, ROW, LOOT_COLUMNS)
+		local cells = row.cells
+		cells[1]:SetText("[" .. tostring(e.name) .. "]")
+		cells[1]:SetTextColor(Kit.QualityColour(e.q))
+		cells[2]:SetText(e.n)
+		cells[3]:SetText(e.each)
+		cells[4]:SetText(e.total)
+		cells[5]:SetText(e.priced)
+		Ink(cells[5], theme.muted)
+		row.tip, row.data = ItemTip, e
+		y = y + ROW
+	end
+	if #v.items == 0 or #v.items > LOOT_ROWS then
+		local more = Get(pane, "more", Label(10))
+		At(pane, more, 0, y + 3)
+		more:SetText(#v.items == 0 and "Nothing looted yet" or ("and " .. ns.Count(#v.items - LOOT_ROWS, "more item")))
+		Ink(more, theme.muted)
+		y = y + 16
+	end
+
+	local count = 0
+	for _, q in ipairs(v.quality) do
+		count = count + q.count
+	end
+	if count > 0 then
+		y = Section(pane, y, "Quality of everything looted - " .. ns.Count(count, "item"))
+		y = QualityBar(pane, y, v.quality)
+	end
+
+	y = Section(pane, y, "Cash in hand")
+	local cash = {
+		{ "Sold to vendors", v.cash.vendored, theme.text },
+		{ "Repairs and purchases", v.cash.spent, theme.neg },
+		{ "Junk destroyed", v.cash.destroyed .. " items, " .. v.cash.destroyedValue, theme.muted },
+	}
+	for _, line in ipairs(cash) do
+		local row = Row(pane, "cash", y, ROW, CASH_COLUMNS)
+		row.cells[1]:SetText(line[1])
+		Ink(row.cells[1], theme.muted)
+		row.cells[2]:SetText(line[2])
+		Ink(row.cells[2], line[3])
+		row:EnableMouse(false)
+		y = y + ROW
+	end
+	return v, y + 4
+end
+
+--------------------------------------------------------------------------
+-- Runs
+--------------------------------------------------------------------------
+
+local function RunTip(r)
+	TipTitle("Run " .. r.number)
+	TipPair("Character", r.char or "?")
+	TipPair("Started", r.started)
+	if r.best then
+		TipLine("Fastest clear here", theme.money.gold)
+	end
+	if r.open then
+		TipLine("In progress", theme.accent2)
+	end
+	if not r.cleared then
+		TipLine("Not cleared: the time runs to the last kill or the exit")
+	end
+	if r.est then
+		TipLine("Gold includes auction prices (est)")
+	end
+end
+
+-- Run, started and time, a column per route boss, then gold and deaths.
+local function RunColumns(names)
+	local columns = { { 12, 66, "LEFT", "Run" }, { 80, 78, "LEFT", "Started" }, { 158, 52, nil, "Time" } }
+	local from, to = 214, 412
+	local width = (to - from) / math.max(1, #names)
+	for i, name in ipairs(names) do
+		columns[#columns + 1] = { math.floor(from + (i - 1) * width), math.floor(width) - 4, nil, name }
+	end
+	columns[#columns + 1] = { 412, 80, nil, "Gold" }
+	columns[#columns + 1] = { 492, 44, nil, "Deaths" }
+	return columns
+end
+
+function Draw.runs(pane, db, now)
+	local v = View.Runs(db, now, selected)
+	if v.empty then
+		return v, 0
+	end
+	local columns = RunColumns(v.columns)
+	local splits = #v.columns
+	local y = Head(pane, 0, columns)
+	-- Newest first, so the run being played is on top.
+	for i = #v.rows, 1, -1 do
+		local r = v.rows[i]
+		local row = Row(pane, "run", y, ROW, columns)
+		if not row.mark then
+			row.mark = Solid(row, "ARTWORK")
+			row.mark:SetSize(6, 6)
+			row.mark:SetPoint("LEFT", row, "LEFT", 2, 0)
+			row.badge = Text(row, 9)
+		end
+		local cells = row.cells
+		cells[1]:SetText(r.number)
+		Fill(row.mark, theme.accent2)
+		row.mark:SetShown(r.open)
+		row.badge:ClearAllPoints()
+		row.badge:SetPoint("LEFT", row, "LEFT", 12 + cells[1]:GetStringWidth() + 5, 0)
+		row.badge:SetText(r.best and "FASTEST" or "")
+		Ink(row.badge, theme.money.gold)
+		cells[2]:SetText(r.started)
+		Ink(cells[2], theme.muted)
+		cells[3]:SetText(r.time)
+		Ink(cells[3], r.cleared and theme.text or theme.muted)
+		for j = 1, splits do
+			cells[3 + j]:SetText(r.splits[j])
+			if r.splits[j] == "-" then
+				Ink(cells[3 + j], theme.muted)
+			end
+		end
+		cells[4 + splits]:SetText(r.gold .. (r.est and (" " .. Code(theme.muted) .. "est|r") or ""))
+		cells[5 + splits]:SetText(r.deaths)
+		Ink(cells[5 + splits], r.deaths ~= "0" and theme.neg or theme.muted)
+		row.tip, row.data = RunTip, r
+		y = y + ROW
+	end
+	return v, y + 4
+end
+
+--------------------------------------------------------------------------
+-- Records
+--------------------------------------------------------------------------
+
+local function NewRecord(pane)
+	local cell = CreateFrame("Frame", nil, pane.content)
+	cell.bg = Solid(cell, "BACKGROUND")
+	cell.bg:SetAllPoints()
+	cell.bg:SetColorTexture(1, 1, 1, 0.035)
+	cell.edge = Solid(cell, "BORDER")
+	cell.edge:SetPoint("TOPLEFT")
+	cell.edge:SetPoint("BOTTOMLEFT")
+	cell.edge:SetWidth(2)
+	cell.label = Text(cell, 9)
+	cell.label:SetPoint("TOPLEFT", 10, -7)
+	cell.value = Text(cell, 15)
+	cell.value:SetPoint("TOPLEFT", 10, -18)
+	cell.sub = Text(cell, 10)
+	cell.sub:SetPoint("BOTTOMLEFT", 10, 6)
+	return cell
+end
+
+local function DrawRecord(cell, r, width)
+	Fill(cell.edge, theme.money.gold)
+	cell.label:SetText(r.label:upper())
+	Ink(cell.label, theme.muted)
+	cell.value:SetWidth(width - 20)
+	if r.q then
+		cell.value:SetText("[" .. r.value .. "]")
+		cell.value:SetTextColor(Kit.QualityColour(r.q))
+	else
+		cell.value:SetText(r.value)
+		Ink(cell.value, theme.text)
+	end
+	cell.sub:SetWidth(width - 20)
+	cell.sub:SetText(r.sub or "")
+	Ink(cell.sub, theme.muted)
+end
+
+function Draw.records(pane, db, now)
+	local v = View.Records(db, now)
+	if v.empty then
+		return v, 0
+	end
+	local width = (INNER - GAP) / 2
+	for i, r in ipairs(v.rows) do
+		local cell = Get(pane, "record", NewRecord)
+		cell:SetSize(width, CELL_H)
+		At(pane, cell, ((i - 1) % 2) * (width + GAP), math.floor((i - 1) / 2) * (CELL_H + GAP))
+		DrawRecord(cell, r, width)
+	end
+	local y = math.ceil(#v.rows / 2) * (CELL_H + GAP) - GAP
+	if #v.fights > 0 then
+		y = Section(pane, y, "Fastest fight per boss")
+		local n = #v.fights
+		local fw = (INNER - GAP * (n - 1)) / n
+		for i, f in ipairs(v.fights) do
+			local cell = Get(pane, "fight", NewRecord)
+			cell:SetSize(fw, CELL_H)
+			At(pane, cell, (i - 1) * (fw + GAP), y)
+			DrawRecord(cell, { label = f.name, value = f.value, sub = f.sub or "fight length" }, fw)
+		end
+		y = y + CELL_H
+	end
+	return v, y + 4
+end
+
+--------------------------------------------------------------------------
+-- Drawing the frame
+--------------------------------------------------------------------------
+
+local function DrawTabs()
+	for _, tab in ipairs(w.tabs) do
+		local on = tab.key == current
+		Fill(tab.bg, theme.accent, 0.18)
+		tab.bg:SetShown(on)
+		Fill(tab.line, theme.accent2)
+		tab.line:SetShown(on)
+		Ink(tab.text, on and theme.text or theme.muted)
+	end
+end
+
+local function DrawPane(db, now)
+	local pane = Pane(current)
+	Begin(pane)
+	local model, height = Draw[current](pane, db, now)
+	Finish(pane)
+	pane.height = height or 0
+	pane.content:SetHeight(math.max(1, pane.height))
+	local range = math.max(0, pane.height - VIEW)
+	if (pane.scroll:GetVerticalScroll() or 0) > range then
+		pane.scroll:SetVerticalScroll(range)
+	end
+	Thumb(pane)
+	Fill(pane.thumb, theme.accent, 0.6)
+	w.empty:SetShown(model.empty and true or false)
+end
+
+-- The session to show, checked against the list (a wipe can remove it), and its label.
+local function SessionLabel(db, now)
+	local list = View.SessionList(db, now)
+	for _, entry in ipairs(list) do
+		if entry.id == selected then
+			return entry.label
+		end
+	end
+	selected = View.DefaultSession(db)
+	for _, entry in ipairs(list) do
+		if entry.id == selected then
+			return entry.label
+		end
+	end
+	return "All time"
+end
+
+local function DrawHeader(db, now)
+	w.session:SetText(SessionLabel(db, now))
+	local h = View.Header(db, now, selected)
+	w.info:SetText(h.empty and "" or (h.length .. " played, " .. h.runs))
+end
+
+function Window.Refresh()
+	if not frame or not frame:IsShown() then
+		return
+	end
+	local db, now = ns.db, ns.Now()
+	DrawHeader(db, now)
+	DrawPane(db, now)
+end
+
+-- Brings a tab to the front, fading it in when it changes.
+function Window.Select(key)
+	local changed = key ~= current
+	current = key
+	ns.db.hud.tab = key
+	for k, pane in pairs(panes) do
+		pane.scroll:SetShown(k == key)
+	end
+	local pane = Pane(key)
+	pane.scroll:Show()
+	DrawTabs()
+	Window.Refresh()
+	if changed then
+		Anim.FadeIn(pane.scroll, FADE, 4)
+	end
+end
+
+local function Choose(id)
+	selected = id
+	Window.Refresh()
+	Anim.FadeIn(Pane(current).scroll, FADE, 4)
+end
+
+-- The session menu. MenuUtil is the client's menu (social_diary uses it on this
+-- client); without it, a click steps to the next session in the list.
+local function OpenSessions(owner)
+	local list = View.SessionList(ns.db, ns.Now())
+	if MenuUtil and MenuUtil.CreateContextMenu then
+		MenuUtil.CreateContextMenu(owner, function(_, root)
+			root:CreateTitle("Show")
+			for _, entry in ipairs(list) do
+				root:CreateRadio(entry.label, function()
+					return selected == entry.id
+				end, function()
+					ns.Protect(Choose, entry.id)
+				end)
+			end
+		end)
+		return
+	end
+	for i, entry in ipairs(list) do
+		if entry.id == selected then
+			Choose((list[i + 1] or list[1]).id)
+			return
+		end
+	end
+	Choose(list[1].id)
+end
+
+--------------------------------------------------------------------------
+-- Painting (theme colours)
+--------------------------------------------------------------------------
+
+local function Paint()
+	local key = Theme.Key(ns.db, ns.Call(UnitFactionGroup, "player"))
+	theme = Theme.Get(key)
+	Anim.Gradient(w.bg, "VERTICAL", Kit.Faded(theme.bg, 0.96), Kit.Faded(theme.panel, 0.96))
+	Anim.Gradient(w.header, "VERTICAL", Kit.Faded(theme.hdr2, 1), Kit.Faded(theme.hdr1, 1))
+	FillAll(w.edges, theme.accent, 0.55)
+	Fill(w.tabLine, theme.accent, 0.35)
+	Fill(w.footLine, WHITE, 0.06)
+
+	local round = key == MASK_ROUND
+	local shown, hidden = round and w.crestRound or w.crest, round and w.crest or w.crestRound
+	shown:SetTexture(theme.crest.texture)
+	shown:SetTexCoord(unpack(theme.crest.coords))
+	shown:Show()
+	hidden:Hide()
+
+	FillAll(w.drop.edges, theme.accent, 0.5)
+	w.drop.arrow:SetVertexColor(theme.muted[1], theme.muted[2], theme.muted[3])
+	Ink(w.session, theme.text)
+	Ink(w.info, theme.muted)
+	Ink(w.prices, theme.muted)
+	Ink(w.close.text, theme.muted)
+	Ink(w.footer, theme.muted)
+	Ink(w.empty, theme.muted)
+	for _, button in ipairs(w.buttons) do
+		FillAll(button.edges, theme.accent, 0.5)
+		Fill(button.hover, theme.money.gold, 0.2)
+		Ink(button.text, theme.text)
+	end
+	DrawTabs()
+end
+
+--------------------------------------------------------------------------
+-- Building
+--------------------------------------------------------------------------
+
+local function BuildHeader()
+	w.header = Solid(frame, "BORDER")
+	w.header:SetPoint("TOPLEFT", 1, -1)
+	w.header:SetPoint("TOPRIGHT", -1, -1)
+	w.header:SetHeight(HEADER - 1)
+
+	local box = CreateFrame("Frame", nil, frame)
+	box:SetSize(18, 18)
+	box:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -6)
+	w.crest = box:CreateTexture(nil, "ARTWORK")
+	w.crest:SetAllPoints()
+	w.crestRound = box:CreateTexture(nil, "ARTWORK")
+	w.crestRound:SetAllPoints()
+	Kit.Round(box, w.crestRound)
+
+	-- The session dropdown: the label of what is shown and a down arrow.
+	local drop = CreateFrame("Button", nil, frame)
+	drop:SetSize(190, 18)
+	drop:SetPoint("LEFT", box, "RIGHT", 8, 0)
+	local bg = Solid(drop, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(1, 1, 1, 0.06)
+	drop.edges = Kit.Border(drop)
+	local hover = drop:CreateTexture(nil, "HIGHLIGHT")
+	hover:SetAllPoints()
+	hover:SetColorTexture(1, 1, 1, 0.06)
+	drop.arrow = drop:CreateTexture(nil, "OVERLAY")
+	drop.arrow:SetSize(14, 14)
+	drop.arrow:SetPoint("RIGHT", drop, "RIGHT", -3, -1)
+	drop.arrow:SetTexture(ARROW_DOWN)
+	w.session = Text(drop, 11)
+	w.session:SetPoint("LEFT", drop, "LEFT", 6, 0)
+	w.session:SetPoint("RIGHT", drop.arrow, "LEFT", -2, 0)
+	drop:SetScript("OnClick", function(self)
+		ns.Protect(OpenSessions, self)
+	end)
+	drop.tip, drop.data = function(text)
+		TipLine(text, theme.text)
+	end, "Pick a session, or all time. Records always cover all time."
+	drop:SetScript("OnEnter", Enter)
+	drop:SetScript("OnLeave", HideTip)
+	w.drop = drop
+
+	w.info = Text(frame, 10)
+	w.info:SetPoint("LEFT", drop, "RIGHT", 8, 0)
+
+	local close = CreateFrame("Button", nil, frame)
+	close:SetSize(18, 18)
+	close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+	close.text = Text(close, 13, "CENTER")
+	close.text:SetPoint("CENTER", 0, 1)
+	close.text:SetText("x")
+	close:SetScript("OnClick", function()
+		frame:Hide()
+	end)
+	close:SetScript("OnEnter", function()
+		Ink(close.text, theme.text)
+	end)
+	close:SetScript("OnLeave", function()
+		Ink(close.text, theme.muted)
+	end)
+	w.close = close
+
+	w.prices = Text(frame, 9, "RIGHT")
+	w.prices:SetPoint("RIGHT", close, "LEFT", -6, 0)
+	w.prices:SetText(View.PRICES)
+end
+
+local function BuildTabs()
+	w.tabLine = Solid(frame, "BORDER")
+	w.tabLine:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(HEADER + TABS))
+	w.tabLine:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -(HEADER + TABS))
+	w.tabLine:SetHeight(1)
+	w.tabs = {}
+	local x = PAD - 4
+	for _, def in ipairs(TAB_LIST) do
+		local tab = CreateFrame("Button", nil, frame)
+		tab.key = def.key
+		tab.text = Text(tab, 10, "CENTER")
+		tab.text:SetPoint("CENTER", 0, 0)
+		tab.text:SetText(def.label:upper())
+		tab:SetSize(math.floor(tab.text:GetStringWidth() + 0.5) + 24, TABS - 4)
+		tab:SetPoint("BOTTOMLEFT", w.tabLine, "TOPLEFT", x, 0)
+		tab.bg = Solid(tab, "BACKGROUND")
+		tab.bg:SetAllPoints()
+		tab.line = Solid(tab, "ARTWORK")
+		tab.line:SetPoint("BOTTOMLEFT", 8, 0)
+		tab.line:SetPoint("BOTTOMRIGHT", -8, 0)
+		tab.line:SetHeight(2)
+		tab:SetScript("OnClick", function(self)
+			ns.Protect(Window.Select, self.key)
+		end)
+		tab:SetScript("OnEnter", function(self)
+			Ink(self.text, theme.text)
+		end)
+		tab:SetScript("OnLeave", function(self)
+			Ink(self.text, self.key == current and theme.text or theme.muted)
+		end)
+		w.tabs[#w.tabs + 1] = tab
+		x = x + tab:GetWidth() + 2
+	end
+end
+
+local function Share()
+	local text = View.ShareLine(ns.db, ns.Now(), selected)
+	-- Opens the chat box with the line in it; the player sends it, or not.
+	if ChatFrame_OpenChat then
+		ChatFrame_OpenChat(text)
+	else
+		ns.Print(text)
+	end
+end
+
+local function NewSession()
+	ns.Tracker.NewSession()
+	selected = View.DefaultSession(ns.db)
+	ns.UI.Refresh()
+end
+
+local function BuildFooter()
+	w.footLine = Solid(frame, "BORDER")
+	w.footLine:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, FOOTER)
+	w.footLine:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, FOOTER)
+	w.footLine:SetHeight(1)
+	w.footer = Text(frame, 10)
+	w.footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 10)
+	w.footer:SetText(View.FOOTER)
+
+	local settings = FlatButton(frame, "Settings", 64, function()
+		ns.Settings.Toggle()
+	end)
+	settings:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -PAD, 6)
+	local new = FlatButton(frame, "Start new session", 112, NewSession,
+		"Ends this session. Your next run starts a new one; nothing is deleted.")
+	new:SetPoint("RIGHT", settings, "LEFT", -6, 0)
+	local share = FlatButton(frame, "Share to chat", 90, Share,
+		"Puts a summary of what is shown in the chat box, for you to send or not.")
+	share:SetPoint("RIGHT", new, "LEFT", -6, 0)
+	w.buttons = { settings, new, share }
+end
+
+local function Build()
+	frame = CreateFrame("Frame", "MaraFarmerWindow", UIParent)
+	frame:SetSize(WIDTH, HEIGHT)
+	frame:SetPoint("CENTER")
+	-- Above the panel; below the settings window (DIALOG), which opens from here.
+	frame:SetFrameStrata("HIGH")
+	frame:SetClampedToScreen(true)
+	frame:SetMovable(true)
+	frame:EnableMouse(true)
+	frame:RegisterForDrag("LeftButton")
+	frame:SetScript("OnDragStart", frame.StartMoving)
+	frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+	frame:SetScript("OnHide", HideTip)
+	frame:Hide()
+	tinsert(UISpecialFrames, "MaraFarmerWindow") -- Escape closes it
+
+	w.bg = Solid(frame, "BACKGROUND")
+	w.bg:SetAllPoints()
+	w.edges = Kit.Border(frame)
+	BuildHeader()
+	BuildTabs()
+	BuildFooter()
+
+	local body = CreateFrame("Frame", nil, frame)
+	body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -(HEADER + TABS + 1))
+	body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, FOOTER + 1)
+	w.body = body
+	w.empty = Text(body, 12, "CENTER")
+	w.empty:SetPoint("CENTER", body, "CENTER", 0, 10)
+	w.empty:SetText(View.EMPTY)
+	w.empty:Hide()
+end
+
+local function ValidTab(key)
+	for _, def in ipairs(TAB_LIST) do
+		if def.key == key then
+			return key
+		end
+	end
+	return TAB_LIST[1].key
+end
+
+--------------------------------------------------------------------------
+-- Public
+--------------------------------------------------------------------------
+
+function Window.Toggle()
+	if not frame then
+		Build()
+	end
+	if frame:IsShown() then
+		frame:Hide()
+		return
+	end
+	selected = View.DefaultSession(ns.db)
+	Paint()
+	frame:Show()
+	current = nil
+	Window.Select(ValidTab(ns.db.hud.tab))
+end
+
+-- Repaints in the chosen theme, fading the window in over 0.3 s.
+function Window.ApplyTheme()
+	if not frame then
+		return
+	end
+	Paint()
+	Window.Refresh()
+	if frame:IsShown() then
+		Anim.FadeIn(frame, THEME_FADE, 0)
+	end
+end

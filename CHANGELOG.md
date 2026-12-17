@@ -13,6 +13,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
   gold up as it lands, floats a "+12g" chip in the source's colour, flashes a new split
   green or red, and pops up good drops under the panel. `/mf mini` is gone; `/mf full`
   opens the window.
+- A new window in your theme's colours replaces History (`/mf full`, `/mf history` or
+  the panel's window button). Pick a session, or all time, at the top; five tabs show
+  it: Overview (gold per hour, gold, clears, time inside and gathering as tiles, this
+  run against your fastest, and a bar per run with the richest marked), Sources (each
+  source's share, gold per run and per hour, and what each is worth; click a row for
+  its bosses, mobs or materials), Loot (the most valuable items and how each was
+  priced, the quality of everything looted, and cash in hand), Runs (each run's splits,
+  gold and deaths, the fastest marked) and Records (your all-time bests). Share to chat
+  puts a summary in the chat box for you to send; Start new session ends this one.
+  Escape closes it.
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.

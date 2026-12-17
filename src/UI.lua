@@ -302,9 +302,7 @@ local function BuildHeader()
 	w.settings:SetPoint("RIGHT", w.header, "RIGHT", -6, 0)
 	w.window = IconButton("Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
 		"Open the window: sources, loot, runs and records", function()
-			if ns.Window then
-				ns.Window.Toggle()
-			end
+			ns.Window.Toggle()
 		end)
 	w.window:SetPoint("RIGHT", w.settings, "LEFT", -4, 0)
 	w.reset = IconButton("Interface\\Buttons\\UI-RefreshButton",
@@ -770,6 +768,12 @@ function UI.Drop(item, worth)
 	end)
 end
 
+-- The builders src/Window.lua shares, so both frames draw alike.
+UI.Kit = {
+	FONT = FONT, Text = Text, Solid = Solid, Ink = Ink, Fill = Fill, FillAll = FillAll, Code = Code,
+	Border = Border, Round = Round, Faded = Faded, QualityColour = QualityColour,
+}
+
 --------------------------------------------------------------------------
 -- The frame
 --------------------------------------------------------------------------
@@ -848,12 +852,7 @@ local function Build()
 end
 
 function UI.Refresh()
-	if ns.History then
-		ns.History.Refresh()
-	end
-	if ns.Window and ns.Window.Refresh then
-		ns.Window.Refresh()
-	end
+	ns.Window.Refresh()
 	if not frame or not frame:IsShown() then
 		return
 	end
@@ -861,8 +860,9 @@ function UI.Refresh()
 	Draw(model)
 end
 
--- Repaints in the chosen theme, fading the panel in over 0.3 s.
+-- Repaints the panel and the window in the chosen theme, each fading in over 0.3 s.
 function UI.ApplyTheme()
+	ns.Window.ApplyTheme()
 	if not frame then
 		return
 	end

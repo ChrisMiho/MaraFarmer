@@ -21,6 +21,6 @@ src\Tracker.lua
 src\Junk.lua
 src\Anim.lua
 src\UI.lua
-src\History.lua
+src\Window.lua
 src\Settings.lua
 src\Init.lua

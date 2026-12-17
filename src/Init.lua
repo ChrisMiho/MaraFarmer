@@ -250,7 +250,7 @@ local function Help()
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
 	print("  /mf route [boss] - list, or add / remove, the bosses that make a full clear")
-	print("  /mf history - earlier sessions and their runs;  /mf new - end this session")
+	print("  /mf history - the window (pick a session at its top);  /mf new - end this session")
 	print("  /mf config - settings (also the cog on the panel)")
 	print("  /mf junk - destroy the grey items you looted in Maraudon")
 	print("  /mf sound - turn sounds on or off;  /mf sound test - hear each one")
@@ -265,10 +265,8 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	local db = ns.db
 	if command == "" then
 		ns.UI.Toggle()
-	elseif command == "full" or command == "more" then
-		if ns.Window then
-			ns.Window.Toggle()
-		end
+	elseif command == "full" or command == "more" or command == "history" then
+		ns.Window.Toggle()
 	elseif command == "stats" then
 		PrintStats(false)
 	elseif command == "session" then
@@ -283,8 +281,6 @@ SlashCmdList["MARAFARMER"] = function(msg)
 		PrintLoot()
 	elseif command == "route" then
 		Route(rest)
-	elseif command == "history" then
-		ns.History.Toggle()
 	elseif command == "new" then
 		ns.Tracker.NewSession()
 	elseif command == "config" or command == "settings" or command == "options" then
