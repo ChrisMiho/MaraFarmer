@@ -34,6 +34,7 @@ local function take(state)
 end
 
 local function hold(state, amount, key)
+	key = key or "other"
 	state.held = (state.held or 0) + amount
 	state.parts = state.parts or {}
 	state.parts[key] = (state.parts[key] or 0) + amount
@@ -168,7 +169,7 @@ function Anim.FadeIn(frame, seconds, dy)
 	local ag = group(frame, "mfFade", function(g)
 		local fade = g:CreateAnimation("Alpha")
 		fade:SetFromAlpha(0); fade:SetToAlpha(1)
-		fade:SetOrder(1); fade:SetSmoothing("OUT")
+		fade:SetOrder(2); fade:SetSmoothing("OUT")
 		g:SetToFinalAlpha(true)
 		-- Jump down at once, then slide back into place.
 		local jump = g:CreateAnimation("Translation")

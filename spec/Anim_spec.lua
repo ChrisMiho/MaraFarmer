@@ -47,6 +47,15 @@ describe("Anim", function()
 		assert.same({ amount = 9, key = "b" }, Anim.Flush(st, 10.6))
 	end)
 
+	it("accepts a nil key", function()
+		local st = {}
+		assert.has_no.errors(function()
+			Anim.Merge(st, 10, 5)
+			Anim.Merge(st, 10.1, 5)
+		end)
+		assert.same({ amount = 5, key = "other" }, Anim.Flush(st, 10.6))
+	end)
+
 	it("treats a missing setting as motion on", function()
 		assert.is_false(Anim.Reduced())
 	end)
