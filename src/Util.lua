@@ -91,6 +91,47 @@ function ns.Money(copper)
 	return Coins(copper, COLOURED)
 end
 
+-- Money as the panel shows it: 100g+ gold only, 1g+ gold and silver, else silver and copper.
+-- opts.compact: one decimal from 10g up. opts.colour: wrap only the g / s / c letters.
+function ns.Gold(copper, opts)
+	if type(copper) ~= "number" then
+		return "-"
+	end
+	local wrap = opts and opts.colour and COLOURED or PLAIN
+	local sign = copper < 0 and "-" or ""
+	copper = math.floor(math.abs(copper) + 0.5)
+	local gold = math.floor(copper / 10000)
+	local silver = math.floor(copper % 10000 / 100)
+	if gold >= 100 then
+		return sign .. gold .. wrap.g:format("g")
+	elseif gold >= 10 and opts and opts.compact then
+		return sign .. string.format("%.1f", copper / 10000) .. wrap.g:format("g")
+	elseif gold > 0 then
+		return sign .. gold .. wrap.g:format("g") .. " " .. string.format("%02d", silver) .. wrap.s:format("s")
+	elseif silver > 0 then
+		return sign .. silver .. wrap.s:format("s") .. " " .. string.format("%02d", copper % 100) .. wrap.c:format("c")
+	end
+	return sign .. copper .. wrap.c:format("c")
+end
+
+-- A time difference with its sign, "-0:12" or "+1:03" (ASCII: the game font has no minus sign).
+function ns.Signed(seconds)
+	if type(seconds) ~= "number" then
+		return "-"
+	end
+	local text = ns.Duration(math.abs(seconds))
+	return (seconds < 0 and "-" or "+") .. text
+end
+
+-- A ratio (new / old - 1) as a signed whole percent, "+6%" or "-12%".
+function ns.Pct(ratio)
+	if type(ratio) ~= "number" then
+		return "-"
+	end
+	local value = math.floor(math.abs(ratio) * 100 + 0.5)
+	return (ratio < 0 and value > 0 and "-" or "+") .. value .. "%"
+end
+
 -- "1 run", "3 runs"
 function ns.Count(n, noun)
 	return n .. " " .. noun .. (n == 1 and "" or "s")
