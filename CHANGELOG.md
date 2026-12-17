@@ -26,6 +26,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.
+- Settings gain a theme choice (Auto follows your faction, or Maraudon Crystal, Horde,
+  Alliance), reduce motion, lock the panel, click-through, drop pop-ups and a crest
+  shimmer. `/mf reset` resets the instance, like the panel's reset button.
 - Mining is tracked as its own income source, next to Skinning and Herbalism (the herb row is now named Herbalism).
 - On-screen tracker panel (`/mf`) with the current run and the session's gold per hour.
 - Reports in chat: `/mf stats`, `/mf session`, `/mf runs`, `/mf bosses`, `/mf mobs`,

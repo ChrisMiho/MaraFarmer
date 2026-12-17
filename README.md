@@ -29,14 +29,14 @@ number yet.
 | Command | |
 |---|---|
 | `/mf` | Show or hide the tracker panel (drag it to move it) |
-| `/mf mini`, `/mf full` | The small view, or the full breakdown (the panel's More / Less button) |
-| `/mf history` | Earlier sessions; click one for its runs (also the panel's History button) |
+| `/mf full`, `/mf history` | Open the window: five tabs for a session or all time (also the panel's window button) |
+| `/mf reset` | Reset the instance, from outside Maraudon (also the panel's reset button) |
 | `/mf new` | End this session; the next run starts a fresh one (the New session button) |
 | `/mf stats`, `/mf session` | All-time numbers, or this session's |
 | `/mf runs [n]` | The last n runs |
 | `/mf bosses`, `/mf mobs`, `/mf loot` | The breakdowns |
 | `/mf route [boss]` | List, or add / remove, the bosses that make a full clear |
-| `/mf config` | Settings: sounds, drop values, which bosses make a clear (the panel's cog) |
+| `/mf config` | Settings: sounds, drop values, which bosses make a clear, theme and motion (the panel's cog) |
 | `/mf junk` | Destroy the grey items you looted in Maraudon |
 | `/mf sound`, `/mf sound test` | Turn sounds on or off; hear each one |
 | `/mf end` | Close the current run now |

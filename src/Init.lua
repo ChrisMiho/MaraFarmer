@@ -12,7 +12,12 @@ ns.defaults = {
 	log = {},
 	-- rx / ry: where the panel's top-right corner sits from the screen's centre.
 	-- It is pinned by that corner so it does not jump when it changes size.
-	hud = { shown = true, auto = true, compact = true, rx = 620, ry = 260 },
+	-- theme is left nil for "follow the faction" (a nil cannot sit in a defaults table).
+	hud = {
+		shown = true, auto = true, rx = 620, ry = 260,
+		reduceMotion = false, locked = false, clickThrough = false,
+		toasts = true, shimmer = false, tab = "overview",
+	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
 	sounds = { on = true, good = 100, great = 20000, version = 3 },
@@ -246,6 +251,7 @@ end
 local function Help()
 	ns.Print("version " .. ns.Version())
 	print("  /mf - show or hide the tracker panel;  /mf full - open the window")
+	print("  /mf reset - reset the instance (from outside Maraudon)")
 	print("  /mf stats - all-time numbers;  /mf session - this session's")
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
@@ -265,8 +271,10 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	local db = ns.db
 	if command == "" then
 		ns.UI.Toggle()
-	elseif command == "full" or command == "more" or command == "history" then
+	elseif command == "full" or command == "history" then
 		ns.Window.Toggle()
+	elseif command == "reset" then
+		ns.Tracker.ResetInstance()
 	elseif command == "stats" then
 		PrintStats(false)
 	elseif command == "session" then

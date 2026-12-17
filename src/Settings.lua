@@ -182,7 +182,57 @@ local function Build()
 	end
 
 	y = y - 8
+	Heading(frame, y, "Look and motion")
+	y = y - ROW
+	-- Four ticks that act as radio buttons: a click always picks that one.
+	local choices = { { nil, "Auto (your faction)" } }
+	for _, key in ipairs(ns.Theme.ORDER) do
+		choices[#choices + 1] = { key, ns.Theme.LABELS[key] }
+	end
+	for i, choice in ipairs(choices) do
+		local column = (i - 1) % 2
+		Check(frame, PAD + column * half, y, half, choice[2], function()
+			return db.hud.theme == choice[1]
+		end, function()
+			db.hud.theme = choice[1]
+			ns.UI.ApplyTheme()
+		end)
+		if column == 1 or i == #choices then
+			y = y - ROW
+		end
+	end
+	Check(frame, PAD, y, full, "Reduce motion (no count-up, fades or chips)", function()
+		return db.hud.reduceMotion
+	end, function(on)
+		db.hud.reduceMotion = on
+	end)
+	y = y - ROW
+	Check(frame, PAD, y, full, "Pop up good drops under the panel", function()
+		return db.hud.toasts ~= false
+	end, function(on)
+		db.hud.toasts = on
+	end)
+	y = y - ROW
+	Check(frame, PAD, y, full, "Shimmer on the panel's crest", function()
+		return db.hud.shimmer
+	end, function(on)
+		db.hud.shimmer = on
+	end)
+
+	y = y - ROW - 8
 	Heading(frame, y, "Panel")
+	y = y - ROW
+	Check(frame, PAD, y, full, "Lock the panel in place", function()
+		return db.hud.locked
+	end, function(on)
+		ns.UI.SetLocked(on)
+	end)
+	y = y - ROW
+	Check(frame, PAD, y, full, "Click-through (the panel ignores the mouse)", function()
+		return db.hud.clickThrough
+	end, function(on)
+		ns.UI.SetClickThrough(on)
+	end)
 	y = y - ROW
 	Check(frame, PAD, y, full, "Show the panel when a run starts", function()
 		return db.hud.auto
