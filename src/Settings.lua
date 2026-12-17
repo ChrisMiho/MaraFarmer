@@ -135,7 +135,7 @@ local function Build()
 	y = y - ROW
 	local note = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	note:SetPoint("TOPLEFT", PAD + 20, y - 3)
-	note:SetText("An epic always plays its own chime.")
+	note:SetText("An epic always plays its own sound, a choir.")
 	local test = ns.UI.Button(frame, "Test sounds", 84, function()
 		ns.Sound.Test()
 	end)

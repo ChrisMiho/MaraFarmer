@@ -20,8 +20,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Panel buttons: History (every session, click one for its runs), New session, and
   Reset instance.
 - Sounds: a soft ping when party lead lands on you outside the instance (time to
-  reset), a coin for a drop worth 1s or more, a cha-ching for 2g or more, and the
-  cha-ching with a fanfare for an epic. `/mf sound` turns them off, `/mf sound test`
+  reset), a coin dropping for a drop worth 1s or more, a cash-register cha-ching for
+  2g or more, and a choir for an epic. `/mf sound` turns them off, `/mf sound test`
   plays them.
 - With Auctionator installed, a drop you can sell is valued at its auction price when
   that beats the vendor, so a valuable green or recipe gets the cha-ching too. Vendor

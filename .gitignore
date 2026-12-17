@@ -6,6 +6,10 @@
 /releases/
 .env
 
+# Reference recordings and sound drafts: other people's audio, never committed
+/media/examples/
+/media/drafts/
+
 # Build and test leftovers
 *.zip
 luacov.*.out

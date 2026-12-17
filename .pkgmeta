@@ -9,6 +9,8 @@ ignore:
   - scripts
   - docs
   - CLAUDE.md
+  - media/examples
+  - media/drafts
 
 manual-changelog:
   filename: CHANGELOG.md

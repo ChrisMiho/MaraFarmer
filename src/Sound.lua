@@ -9,7 +9,7 @@ ns.Sound = Sound
 
 -- The drop sounds are the addon's own files (made by scripts/make_sounds.py):
 -- the game's coin clink is the sound looting money already makes, and went
--- unnoticed in a real run. An epic has its own chime: in the first test the
+-- unnoticed in a real run. An epic has its own sound (a choir): in the first test the
 -- player found some of the sounds too alike (epic was the cha-ching again).
 local MEDIA = "Interface\\AddOns\\MaraFarmer\\media\\"
 Sound.files = {
