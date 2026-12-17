@@ -11,8 +11,8 @@ local _, ns = ...
 -- honours "reduce motion".
 --
 -- View.Panel runs the stats twice, so the panel is rebuilt when the tracker reports a
--- change, and every few seconds for the drifting rate; the once-a-second tick only
--- rewrites the timer.
+-- change, and every 15 s (the panel alone) for the drifting rate; the once-a-second
+-- tick only rewrites the timer.
 
 local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
 
@@ -32,6 +32,8 @@ local WHITE = "Interface\\Buttons\\WHITE8X8"
 local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 local COLOUR = { colour = true }
+-- Legend words: the source labels (Stats.LABELS), shortened where they would crowd 250 px.
+local LEGEND = setmetatable({ herb = "Herbs", coin = "Coin" }, { __index = ns.Stats.LABELS })
 -- Used when the client has no ITEM_QUALITY_COLORS.
 local QUALITY = {
 	[0] = { 0.62, 0.62, 0.62 }, { 1, 1, 1 }, { 0.12, 1, 0 }, { 0, 0.44, 0.87 }, { 0.64, 0.21, 0.93 }, { 1, 0.5, 0 },
@@ -241,12 +243,14 @@ local function DragStop()
 	Place() -- dragging re-anchors the frame; pin it by its corner again
 end
 
--- Click-through turns off the body's mouse (drag and the bar's tooltip); the three
--- icon buttons stay clickable, so the settings can still be reached.
+-- Click-through turns off the mouse everywhere but the settings cog, so the panel
+-- can be turned back. The reset button goes too: a stray click there cannot be undone.
 local function ApplyMouse()
 	local on = not ns.db.hud.clickThrough
 	frame:EnableMouse(on)
 	w.bar:EnableMouse(on)
+	w.reset:EnableMouse(on)
+	w.window:EnableMouse(on)
 end
 
 function UI.SetLocked(locked)
@@ -538,7 +542,7 @@ local function DrawBar(bar)
 			item.dot:SetSize(6, 6)
 			w.legend[i] = item
 		end
-		item.text:SetText(seg.key)
+		item.text:SetText(LEGEND[seg.key] or seg.label or seg.key)
 		local width = 6 + 3 + item.text:GetStringWidth() + 8
 		local fits = left + width - 8 <= INNER
 		item.dot:SetShown(fits)
@@ -772,9 +776,14 @@ end
 
 local function Tick(elapsed)
 	local now = ns.Now()
-	if Run.CloseStale(ns.db, now) or elapsed.full >= FULL_REFRESH then
+	if Run.CloseStale(ns.db, now) then
 		elapsed.full = 0
 		UI.Refresh()
+	elseif elapsed.full >= FULL_REFRESH then
+		-- Only the panel: the window is refreshed on changes, not on a timer.
+		elapsed.full = 0
+		model = View.Panel(ns.db, now)
+		Draw(model)
 	else
 		local run = ns.db.open
 		if run and model and model.runID == run.id then
