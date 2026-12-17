@@ -406,11 +406,25 @@ end
 
 -- `count` of a looted item worth `value` (vendor) and `worth` (best price)
 -- each were destroyed to make bag space: they no longer count as gold.
--- `itemID`, when known, takes them off the run's item counts too.
+-- `itemID`, when known, takes them off the run's item counts too. The worth
+-- taken off is the loot entry's own where it has one (all of what is left when
+-- the last of the item goes), so marketValue stays the sum of the entries' wt.
 function Run.Destroyed(db, now, count, value, worth, itemID)
 	local run = db.open
 	if not run then
 		return nil
+	end
+	local lost = (worth or value) * count
+	local entry = itemID and run.loot and run.loot[itemID]
+	if entry then
+		entry.n = entry.n - count
+		if entry.n <= 0 then
+			lost = entry.wt
+			run.loot[itemID] = nil
+		else
+			lost = math.min(lost, entry.wt)
+			entry.wt = entry.wt - lost
+		end
 	end
 	run.destroyed = (run.destroyed or 0) + count
 	run.destroyedValue = (run.destroyedValue or 0) + value * count
@@ -418,17 +432,9 @@ function Run.Destroyed(db, now, count, value, worth, itemID)
 	-- Greys come off the mobs' share: that is where junk drops from.
 	local bucket = Bucket(run, "mob")
 	bucket.items = math.max(0, bucket.items - value * count)
-	bucket.market = math.max(0, bucket.market - (worth or value) * count)
+	bucket.market = math.max(0, bucket.market - lost)
 	if run.marketValue then
-		run.marketValue = math.max(0, run.marketValue - (worth or value) * count)
-	end
-	local entry = itemID and run.loot and run.loot[itemID]
-	if entry then
-		entry.n = entry.n - count
-		entry.wt = math.max(0, entry.wt - (worth or value) * count)
-		if entry.n <= 0 then
-			run.loot[itemID] = nil
-		end
+		run.marketValue = math.max(0, run.marketValue - lost)
 	end
 	Touch(db, now)
 	return run

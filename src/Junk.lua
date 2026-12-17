@@ -72,9 +72,10 @@ local function Candidates()
 				if Junk.Allowed(info, ah, db.junk, db.junkKeep) then
 					local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(GetItem, info.itemID)
 					price = ok and ns.Plain(price) or 0
+					price = type(price) == "number" and price or 0
 					list[#list + 1] = {
 						bag = bag, slot = slot, itemID = info.itemID, count = info.stackCount,
-						value = type(price) == "number" and price or 0, link = info.link,
+						value = price, worth = Run.Worth({ value = price, ah = ah }), link = info.link,
 					}
 				end
 			end
@@ -124,7 +125,7 @@ function Junk.Sweep(clicked)
 			if not now or now.itemID ~= item.itemID then
 				gone = gone + 1
 				names[#names + 1] = tostring(item.link) .. (item.count > 1 and ("x" .. item.count) or "")
-				Run.Destroyed(ns.db, ns.Now(), item.count, item.value, item.value, item.itemID)
+				Run.Destroyed(ns.db, ns.Now(), item.count, item.value, item.worth, item.itemID)
 			end
 		end
 		ns.Debug("junk sweep", clicked and "(click)" or "(auto)", "tried", #tried, "destroyed", gone)
