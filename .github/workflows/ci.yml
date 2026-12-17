@@ -42,7 +42,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: BigWigsMods/packager@v2.6.1
+      - uses: BigWigsMods/packager@v2.7.0
         with:
           args: -d -n "{package-name}-{project-version}:{package-name}-{project-version}"
 
