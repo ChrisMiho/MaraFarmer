@@ -3,26 +3,35 @@ local _, ns = ...
 -- The run model. No game calls in this file: every function takes the saved
 -- table (`db`) and the time, so it can be unit-tested (spec/Run_spec.lua).
 --
--- A run starts when the player walks into Maraudon and stays "open" after they
--- walk out, so the vendor trip afterwards is still credited to it. It is closed
+-- A run starts when the player walks into Maraudon. Its timer stops when the
+-- last route boss dies (clearAt), but it stays "open" after that and after they
+-- walk out, so later loot and the vendor trip are still credited to it. It is closed
 -- when the next run starts. Nothing tells a party member that the instance was
 -- reset, so a new run is recognised by any of:
 --   * the "<instance> has been reset" message, when the client shows it;
 --   * walking back in alive after at least one boss kill (walking in as a ghost
 --     is a corpse run, and resumes the same run);
---   * a boss dying that this run has already killed (the run is split at the
---     last time the player entered).
+--   * a boss dying that this run has already killed, when the player has walked
+--     in again since that kill (the run is split at that entry). Without a new
+--     entry it is the same kill reported again: the encounter event can arrive
+--     minutes after the boss was seen dead.
 --
 -- db.open      the open run, or nil
 -- db.runs      closed runs, oldest first
 -- db.session   { id, startAt }: runs less than SESSION_GAP apart share a session
+-- db.sessions  [id] = { startAt, endAt }: endAt is set when a session is over, so
+--              the time after its last run (vendor, bank alt) is still counted
 -- db.lastAt    when anything was last recorded
 --
 -- A run: id, session, char, startAt, endAt, exitAt, lastEntryAt, lastAt, inside,
 -- entries, kills = { { id, name, at, fight } } (at = seconds after startAt),
 -- clearAt (seconds to the last route boss), coin (looted money), itemValue
 -- (vendor price of looted items), vendored / spent (real money at a merchant),
--- itemCount, quality = { [quality] = count }, items = { blue-or-better drops },
+-- marketValue (the same with auction prices where better), itemCount,
+-- quality = { [quality] = count }, items = { blue-or-better or valuable drops },
+-- gather = { herb = { [name] = count }, skin = { ... } } (what was gathered),
+-- casts = { skin, herb } (how many corpses skinned / nodes picked),
+-- destroyed / destroyedValue,
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths.
 
 local Run = {}
@@ -32,6 +41,7 @@ Run.SESSION_GAP = 30 * 60 -- a longer pause than this starts a new session
 Run.STALE = 30 * 60       -- an open run untouched for this long is closed
 Run.DUPLICATE = 20        -- two kill reports for one boss inside this are one kill
 Run.KEEP_QUALITY = 3      -- item quality (rare) from which single drops are listed
+Run.KEEP_WORTH = 20000    -- ...and any drop worth this much copper, whatever its colour
 
 local function Touch(db, now)
 	db.lastAt = now
@@ -40,8 +50,14 @@ local function Touch(db, now)
 	end
 end
 
+-- Gold the run is certain of: coin plus what its loot sells for at a vendor.
 function Run.Gold(run)
 	return (run.coin or 0) + (run.itemValue or 0)
+end
+
+-- Gold counting auction prices where an item has a better one.
+function Run.Market(run)
+	return (run.coin or 0) + (run.marketValue or run.itemValue or 0)
 end
 
 -- Seconds from walking in to walking out (or to `now` while still inside).
@@ -60,9 +76,17 @@ function Run.Killed(run, bossID)
 end
 
 local function Start(db, now, char)
+	db.sessions = db.sessions or {}
 	if not db.session or not db.lastAt or now - db.lastAt > Run.SESSION_GAP then
+		if db.session and db.lastAt then
+			-- The old session went quiet: it ended when it was last touched.
+			local old = db.sessions[db.session.id] or { startAt = db.session.startAt }
+			old.endAt = old.endAt or db.lastAt
+			db.sessions[db.session.id] = old
+		end
 		db.sessionSeq = (db.sessionSeq or 0) + 1
 		db.session = { id = db.sessionSeq, startAt = now }
+		db.sessions[db.session.id] = { startAt = now }
 	end
 	db.runSeq = (db.runSeq or 0) + 1
 	db.resetSeen = nil
@@ -104,12 +128,40 @@ function Run.Finish(db, endAt)
 	if run.combatSince then
 		run.combat = run.combat + math.max(0, run.endAt - run.combatSince)
 	end
-	run.inside, run.seen, run.combatSince, run.fight = nil, nil, nil, nil
+	run.inside, run.seen, run.combatSince, run.fights = nil, nil, nil, nil
 	if #run.kills == 0 and Run.Gold(run) == 0 then
 		return nil
 	end
 	db.runs[#db.runs + 1] = run
 	return run
+end
+
+-- Ends the session now: the open run is closed, and the next run starts a new
+-- session. Returns the id of the session that ended, or nil if there was none.
+function Run.EndSession(db, now)
+	local session = db.session
+	if not session then
+		return nil
+	end
+	local run = db.open
+	if run then
+		Run.Finish(db, (run.inside and now) or run.exitAt or now)
+	end
+	db.sessions = db.sessions or {}
+	local record = db.sessions[session.id] or { startAt = session.startAt }
+	record.endAt = now
+	db.sessions[session.id] = record
+	db.session, db.resetSeen = nil, nil
+	db.lastAt = now
+	return session.id
+end
+
+-- The run's time: walking in to the last route boss dying. The run is over as
+-- a timed thing at that kill; herbing, looting and the trip out afterwards
+-- still belong to the run's gold and to the session's clock, not to this.
+-- A run that never cleared is timed to when the player left.
+function Run.Time(run, now)
+	return run.clearAt or Run.Duration(run, now)
 end
 
 -- Closes an open run nobody has touched for a long time (logged out mid-run).
@@ -159,7 +211,7 @@ function Run.Leave(db, now)
 	end
 	run.inside = false
 	run.exitAt = now
-	run.fight = nil
+	run.fights = nil
 	Touch(db, now)
 	return run
 end
@@ -171,15 +223,18 @@ function Run.Reset(db)
 	end
 end
 
+-- Whether a report of `kill`'s boss at `now` is that same kill again. An
+-- instance cannot reset under the player, so it is unless they have walked in
+-- again since.
+local function Repeat(run, kill, now)
+	return now - (run.startAt + kill.at) <= Run.DUPLICATE or run.lastEntryAt <= run.startAt + kill.at
+end
+
 -- A boss this run already killed is up again: the instance was reset without
 -- us noticing. Close the run and start the next one from the last entry.
 local function Split(db, now)
 	local old = db.open
-	local last = old.kills[#old.kills]
 	local startAt = old.lastEntryAt
-	if startAt <= old.startAt + last.at then
-		startAt = now -- never left since that kill; best guess is "just now"
-	end
 	local endAt = (old.exitAt and old.exitAt <= startAt) and old.exitAt or startAt
 	local closed = Run.Finish(db, endAt)
 	local run = Start(db, startAt, old.char)
@@ -194,10 +249,16 @@ function Run.BossStart(db, now, bossID)
 	end
 	local closed
 	local kill = Run.Killed(run, bossID)
-	if kill and now - (run.startAt + kill.at) > Run.DUPLICATE then
+	if kill then
+		if Repeat(run, kill, now) then
+			return run
+		end
 		run, closed = Split(db, now)
 	end
-	run.fight = { id = bossID, at = now }
+	-- Several fights can be under way at once: Rotgrip is pulled first and
+	-- dragged to Gizlock, so each boss keeps its own start time.
+	run.fights = run.fights or {}
+	run.fights[bossID] = run.fights[bossID] or now
 	Touch(db, now)
 	return run, closed
 end
@@ -213,16 +274,16 @@ function Run.BossKill(db, now, bossID, name, route, soft)
 	local closed
 	local kill = Run.Killed(run, bossID)
 	if kill then
-		if soft or now - (run.startAt + kill.at) <= Run.DUPLICATE then
+		if soft or Repeat(run, kill, now) then
 			return run, nil
 		end
 		run, closed = Split(db, now)
 	end
 	kill = { id = bossID, name = name, at = now - run.startAt }
-	if run.fight and run.fight.id == bossID then
-		kill.fight = now - run.fight.at
+	if run.fights and run.fights[bossID] then
+		kill.fight = now - run.fights[bossID]
+		run.fights[bossID] = nil
 	end
-	run.fight = nil
 	run.kills[#run.kills + 1] = kill
 	if not run.clearAt and route and next(route) then
 		local cleared = true
@@ -240,7 +301,32 @@ function Run.BossKill(db, now, bossID, name, route, soft)
 	return run, kill, closed
 end
 
--- item = { id, name, quality, count, value } with value = vendor price of one.
+-- A run's loot by where it came from: by.boss, by.mob, by.skin and by.herb (the
+-- professions) and by.other (chests, anything unattributed), each { coin, items
+-- (vendor value), market (auction prices where better), count }. A run from the
+-- first build of this has by.gather for skins and herbs together.
+
+local function Bucket(run, source)
+	run.by = run.by or {}
+	local bucket = run.by[source]
+	if not bucket then
+		bucket = { coin = 0, items = 0, market = 0, count = 0 }
+		run.by[source] = bucket
+	end
+	return bucket
+end
+
+-- What one of an item is worth: its auction price when it has one that beats
+-- the vendor, else the vendor price.
+function Run.Worth(item)
+	return math.max(item.value or 0, item.ah or 0)
+end
+
+-- item = { id, name, quality, count, value, ah, kind, source }: value is the
+-- vendor price of one, ah its auction price when it can be sold there, kind
+-- "herb" or "skin" for gathered materials, source "boss" / "mob" / "other" for
+-- what it was looted from. Gathered materials are their own source, whatever
+-- corpse they were skinned from.
 function Run.Loot(db, now, item)
 	local run = db.open
 	if not run or not run.inside then
@@ -248,13 +334,61 @@ function Run.Loot(db, now, item)
 	end
 	local count = item.count or 1
 	local quality = item.quality or 1
+	local worth = Run.Worth(item)
 	run.itemCount = run.itemCount + count
 	run.itemValue = run.itemValue + (item.value or 0) * count
+	-- Runs saved before auction prices existed have no marketValue: start it
+	-- from the vendor total so the two never disagree about earlier loot.
+	run.marketValue = (run.marketValue or (run.itemValue - (item.value or 0) * count)) + worth * count
 	run.quality[quality] = (run.quality[quality] or 0) + count
-	if quality >= Run.KEEP_QUALITY then
+	local gathered = item.kind == "herb" or item.kind == "skin"
+	local bucket = Bucket(run, gathered and item.kind or item.source or "other")
+	bucket.items = bucket.items + (item.value or 0) * count
+	bucket.market = bucket.market + worth * count
+	bucket.count = bucket.count + count
+	if gathered then
+		run.gather = run.gather or { herb = {}, skin = {} }
+		local tally = run.gather[item.kind]
+		tally[item.name] = (tally[item.name] or 0) + count
+	end
+	if quality >= Run.KEEP_QUALITY or worth * count >= Run.KEEP_WORTH then
 		run.items[#run.items + 1] = {
 			id = item.id, name = item.name, quality = quality, count = count, value = item.value or 0,
+			ah = item.ah,
 		}
+	end
+	Touch(db, now)
+	return run
+end
+
+-- The player skinned a corpse or picked a herb (one successful cast).
+function Run.Gathered(db, now, kind)
+	local run = db.open
+	if not run or not run.inside then
+		return nil
+	end
+	run.casts = run.casts or { skin = 0, herb = 0 }
+	run.casts[kind] = (run.casts[kind] or 0) + 1
+	Touch(db, now)
+	return run
+end
+
+-- `count` of a looted item worth `value` (vendor) and `worth` (best price)
+-- each were destroyed to make bag space: they no longer count as gold.
+function Run.Destroyed(db, now, count, value, worth)
+	local run = db.open
+	if not run then
+		return nil
+	end
+	run.destroyed = (run.destroyed or 0) + count
+	run.destroyedValue = (run.destroyedValue or 0) + value * count
+	run.itemValue = math.max(0, run.itemValue - value * count)
+	-- Greys come off the mobs' share: that is where junk drops from.
+	local bucket = Bucket(run, "mob")
+	bucket.items = math.max(0, bucket.items - value * count)
+	bucket.market = math.max(0, bucket.market - (worth or value) * count)
+	if run.marketValue then
+		run.marketValue = math.max(0, run.marketValue - (worth or value) * count)
 	end
 	Touch(db, now)
 	return run
@@ -263,7 +397,8 @@ end
 -- The player's money changed by `delta` copper. At a merchant it is a sale
 -- (or a repair bill); inside the instance a gain is looted coin. Anything else
 -- (mail, trades, the auction house) is not the farm's doing and is ignored.
-function Run.Money(db, now, delta, atMerchant)
+-- `split` = { boss, mob, other } says how looted coin divides by source.
+function Run.Money(db, now, delta, atMerchant, split)
 	local run = db.open
 	if not run or delta == 0 then
 		return nil
@@ -276,6 +411,13 @@ function Run.Money(db, now, delta, atMerchant)
 		end
 	elseif run.inside and delta > 0 then
 		run.coin = run.coin + delta
+		split = split or { other = delta }
+		for source, amount in pairs(split) do
+			if amount > 0 then
+				local bucket = Bucket(run, source)
+				bucket.coin = bucket.coin + amount
+			end
+		end
 	else
 		return nil
 	end

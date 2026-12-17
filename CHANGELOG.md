@@ -13,3 +13,28 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `/mf loot`.
 - `/mf route` sets which bosses make a full clear (Gizlock, Rotgrip and Princess
   Theradras by default).
+- A run's timer stops when the last boss on your route dies. What you do afterwards
+  (herbing, looting, vendoring, the bank alt) counts towards the session and your gold
+  per hour, not the run time.
+- Each boss's fight is timed on its own, so pulling Rotgrip into Gizlock times both.
+- Panel buttons: History (every session, click one for its runs), New session, and
+  Reset instance.
+- Sounds: a soft ping when party lead lands on you outside the instance (time to
+  reset), a coin for a drop worth 1s or more, a cha-ching for 2g or more, and the
+  cha-ching with a fanfare for an epic. `/mf sound` turns them off, `/mf sound test`
+  plays them.
+- With Auctionator installed, a drop you can sell is valued at its auction price when
+  that beats the vendor, so a valuable green or recipe gets the cha-ching too. Vendor
+  gold and auction-price gold are shown side by side.
+- Skins and herbs are tallied by name, per run and in `/mf loot`.
+- Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
+  greys now button (`/mf junk`). Off by default; only greys looted there are touched.
+- Settings window (the cog on the panel, or `/mf config`): sounds and their gold
+  cut-offs, which bosses make a full clear, and the panel options.
+- Gold is broken down into Bosses, Mobs, your professions (Skinning, Herbs) and raw
+  gold picked up. Each shows its vendor and auction value, its share of the run, and
+  for the session its average per run and what it adds to your gold per hour. On the
+  panel and in `/mf stats`. Only professions you use are listed.
+- The panel has a small view (run number, run time and gold, session runs, time and
+  gold) and a detailed one. The More / Less button on the panel switches between them
+  (`/mf mini`, `/mf full`). It starts small.

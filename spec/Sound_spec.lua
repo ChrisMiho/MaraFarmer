@@ -1,0 +1,26 @@
+describe("Sound", function()
+	local Sound
+	local cfg = { good = 10000, great = 30000 }
+
+	before_each(function()
+		local ns = LoadModel()
+		Sound = LoadAddonFile("src/Sound.lua", ns).Sound
+	end)
+
+	it("picks by what the drop sells for", function()
+		assert.is_nil(Sound.Pick(3, 9999, cfg))
+		assert.equal("coin", Sound.Pick(3, 10000, cfg))
+		assert.equal("coin", Sound.Pick(1, 29999, cfg))
+		assert.equal("chaching", Sound.Pick(3, 30000, cfg))
+	end)
+
+	it("gives an epic its own sound whatever it sells for", function()
+		assert.equal("epic", Sound.Pick(4, 0, cfg))
+		assert.equal("epic", Sound.Pick(5, 999999, cfg))
+	end)
+
+	it("stays quiet when the value is unknown", function()
+		assert.is_nil(Sound.Pick(3, nil, cfg))
+		assert.is_nil(Sound.Pick(nil, nil, cfg))
+	end)
+end)

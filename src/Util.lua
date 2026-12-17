@@ -91,12 +91,35 @@ function ns.Money(copper)
 	return Coins(copper, COLOURED)
 end
 
+-- "1 run", "3 runs"
+function ns.Count(n, noun)
+	return n .. " " .. noun .. (n == 1 and "" or "s")
+end
+
 function ns.Print(text)
 	print("|cffffd100MaraFarmer|r " .. tostring(text))
 end
 
+-- Tracking notes. Always kept in the saved file (the last LOG_SIZE of them), so
+-- what happened in a run can be read afterwards; printed only with /mf debug.
+local LOG_SIZE = 400
+
 function ns.Debug(...)
-	if ns.db and ns.db.debug then
+	local db = ns.db
+	if not db then
+		return
+	end
+	if type(db.log) == "table" then
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[i] = tostring((select(i, ...)))
+		end
+		db.log[#db.log + 1] = date("%H:%M:%S ") .. table.concat(parts, " ")
+		if #db.log > LOG_SIZE then
+			table.remove(db.log, 1)
+		end
+	end
+	if db.debug then
 		print("|cff888888MF|r", ...)
 	end
 end
@@ -183,7 +206,8 @@ function ns.NpcID(guid)
 	if type(guid) ~= "string" then
 		return nil
 	end
-	local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+	-- Lenient about the middle fields: only the kind and the sixth field matter.
+	local kind, id = guid:match("^(%a+)%-[^-]*%-[^-]*%-[^-]*%-[^-]*%-(%d+)")
 	if kind == "Creature" or kind == "Vehicle" then
 		return tonumber(id)
 	end

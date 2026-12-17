@@ -27,10 +27,87 @@ function Stats.Runs(db, sessionID)
 	return list
 end
 
+-- The breakdown the player asked for: what bosses dropped, what mobs dropped,
+-- what each profession gathered, and raw coin picked up. "other" is what could
+-- not be placed: chests, and every item of a run saved before sources existed.
+Stats.BUCKETS = { "boss", "mob", "skin", "herb", "coin", "other" }
+Stats.LABELS = {
+	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbs", coin = "Raw gold", other = "Other",
+}
+
+function Stats.NewBuckets()
+	local buckets = {}
+	for _, key in ipairs(Stats.BUCKETS) do
+		buckets[key] = { vendor = 0, market = 0, count = 0 }
+	end
+	return buckets
+end
+
+-- One run's buckets: vendor value, value at auction prices where better, and a
+-- count (bosses killed, mobs looted, corpses skinned, herbs picked). They add up
+-- to Run.Gold and Run.Market exactly.
+function Stats.RunBuckets(run)
+	local buckets = Stats.NewBuckets()
+	local placedVendor, placedMarket = 0, 0
+	for source, bucket in pairs(run.by or {}) do
+		local key = source
+		if source == "gather" then
+			local herbsOnly = run.gather and next(run.gather.herb) and not next(run.gather.skin)
+			key = herbsOnly and "herb" or "skin"
+		end
+		if key ~= "other" and buckets[key] then
+			buckets[key].vendor = buckets[key].vendor + bucket.items
+			buckets[key].market = buckets[key].market + bucket.market
+			placedVendor = placedVendor + bucket.items
+			placedMarket = placedMarket + bucket.market
+		end
+	end
+	buckets.coin.vendor, buckets.coin.market = run.coin, run.coin
+	buckets.other.vendor = math.max(0, run.itemValue - placedVendor)
+	buckets.other.market = math.max(0, (run.marketValue or run.itemValue) - placedMarket)
+	buckets.boss.count = #run.kills
+	buckets.mob.count = run.trashTotal
+	buckets.skin.count = run.casts and run.casts.skin or 0
+	buckets.herb.count = run.casts and run.casts.herb or 0
+	return buckets
+end
+
+-- The rows to show, in order: { key, label, vendor, market, count, share }.
+-- A profession is listed when it has anything in it or is in `known` (the
+-- professions this character has been seen to use); "other" only when it holds
+-- something. `total` is the vendor gold the shares are of.
+function Stats.Rows(buckets, total, known)
+	local rows = {}
+	for _, key in ipairs(Stats.BUCKETS) do
+		local bucket = buckets[key]
+		local used = bucket.vendor > 0 or bucket.market > 0 or bucket.count > 0
+		local show = true
+		if key == "skin" or key == "herb" then
+			show = used or (known and known[key]) or false
+		elseif key == "other" then
+			show = bucket.vendor > 0 or bucket.market > 0
+		end
+		if show then
+			rows[#rows + 1] = {
+				key = key, label = Stats.LABELS[key],
+				vendor = bucket.vendor, market = bucket.market, count = bucket.count,
+				share = total > 0 and bucket.vendor / total or 0,
+			}
+		end
+	end
+	return rows
+end
+
 -- Returns a table of totals:
+--   buckets[key] = { vendor, market, count } for each of Stats.BUCKETS;
+--   splitRuns = how many of the runs recorded sources (earlier ones did not,
+--   and their items are all in buckets.other)
+--   market (gold with auction prices where better), marketPerHour, destroyed
+--   gather.herb / gather.skin = { [name] = count }, gathered.herb / .skin = totals
 --   runs, clears, gold, coin, itemValue, vendored, spent, itemCount
---   inside (seconds spent in the instance), elapsed (seconds of the sessions,
---   vendor trips and resets included), perHour (gold over elapsed), insidePerHour
+--   killTime (run times: entry to last route boss), inside (seconds spent in
+--   the instance), elapsed (seconds of the sessions,
+--   vendor trips and resets included), perHour (gold over elapsed), insidePerHour, killPerHour
 --   bestClear / bestClearRun, avgClear, lastClear, avgDuration, avgCycle
 --   trashTotal, pulls, combat, deaths
 --   bosses[id] = { name, kills, sumAt, bestAt, fights, sumFight, bestFight }
@@ -38,8 +115,11 @@ end
 function Stats.Compute(db, now, sessionID)
 	local s = {
 		runs = 0, clears = 0,
-		gold = 0, coin = 0, itemValue = 0, vendored = 0, spent = 0, itemCount = 0,
-		inside = 0, elapsed = 0,
+		gold = 0, market = 0, destroyed = 0, splitRuns = 0,
+		buckets = Stats.NewBuckets(),
+		gather = { herb = {}, skin = {} }, gathered = { herb = 0, skin = 0 }, casts = { herb = 0, skin = 0 },
+		coin = 0, itemValue = 0, vendored = 0, spent = 0, itemCount = 0,
+		inside = 0, killTime = 0, elapsed = 0,
 		trashTotal = 0, pulls = 0, combat = 0, deaths = 0,
 		bosses = {}, trash = {}, items = {}, quality = {},
 	}
@@ -49,12 +129,37 @@ function Stats.Compute(db, now, sessionID)
 	for _, run in ipairs(Stats.Runs(db, sessionID)) do
 		s.runs = s.runs + 1
 		s.gold = s.gold + Run.Gold(run)
+		local mine = Stats.RunBuckets(run)
+		for _, key in ipairs(Stats.BUCKETS) do
+			local total, bucket = s.buckets[key], mine[key]
+			total.vendor = total.vendor + bucket.vendor
+			total.market = total.market + bucket.market
+			total.count = total.count + bucket.count
+		end
+		if run.by then
+			s.splitRuns = s.splitRuns + 1
+		end
+		s.market = s.market + Run.Market(run)
+		s.destroyed = s.destroyed + (run.destroyed or 0)
+		if run.casts then
+			s.casts.skin = s.casts.skin + (run.casts.skin or 0)
+			s.casts.herb = s.casts.herb + (run.casts.herb or 0)
+		end
+		if run.gather then
+			for kind, tally in pairs(run.gather) do
+				for name, count in pairs(tally) do
+					s.gather[kind][name] = (s.gather[kind][name] or 0) + count
+					s.gathered[kind] = s.gathered[kind] + count
+				end
+			end
+		end
 		s.coin = s.coin + run.coin
 		s.itemValue = s.itemValue + run.itemValue
 		s.vendored = s.vendored + run.vendored
 		s.spent = s.spent + run.spent
 		s.itemCount = s.itemCount + run.itemCount
 		s.inside = s.inside + Run.Duration(run, now)
+		s.killTime = s.killTime + Run.Time(run, now)
 		s.trashTotal = s.trashTotal + run.trashTotal
 		s.pulls = s.pulls + run.pulls
 		s.combat = s.combat + run.combat
@@ -114,7 +219,7 @@ function Stats.Compute(db, now, sessionID)
 			local key = item.id or item.name
 			local entry = s.items[key]
 			if not entry then
-				entry = { name = item.name, quality = item.quality, count = 0, value = item.value }
+				entry = { name = item.name, quality = item.quality, count = 0, value = item.value, ah = item.ah }
 				s.items[key] = entry
 			end
 			entry.count = entry.count + item.count
@@ -127,6 +232,13 @@ function Stats.Compute(db, now, sessionID)
 	if live then
 		live.to = math.max(live.to, now)
 	end
+	-- A session that was ended keeps the time after its last run.
+	for id, span in pairs(spans) do
+		local record = db.sessions and db.sessions[id]
+		if record and record.endAt then
+			span.to = math.max(span.to, record.endAt)
+		end
+	end
 	for _, span in pairs(spans) do
 		s.elapsed = s.elapsed + (span.to - span.from)
 	end
@@ -136,6 +248,7 @@ function Stats.Compute(db, now, sessionID)
 	end
 	if s.runs > 0 then
 		s.avgDuration = s.inside / s.runs
+		s.avgTime = s.killTime / s.runs
 		s.avgGold = s.gold / s.runs
 		s.avgTrash = s.trashTotal / s.runs
 	end
@@ -143,10 +256,42 @@ function Stats.Compute(db, now, sessionID)
 		s.avgCycle = sumCycle / cycles
 	end
 	if s.elapsed > 0 then
+		s.marketPerHour = s.market / s.elapsed * 3600
 		s.perHour = s.gold / s.elapsed * 3600
 	end
 	if s.inside > 0 then
 		s.insidePerHour = s.gold / s.inside * 3600
 	end
+	if s.killTime > 0 then
+		s.killPerHour = s.gold / s.killTime * 3600
+	end
 	return s
+end
+
+-- Every session that has runs, newest first:
+-- { { id, startAt, endAt, live, stats = Stats.Compute for that session } }
+function Stats.Sessions(db, now)
+	local ids, seen = {}, {}
+	for _, run in ipairs(Stats.Runs(db)) do
+		if not seen[run.session] then
+			seen[run.session] = run.startAt
+			ids[#ids + 1] = run.session
+		end
+	end
+	table.sort(ids, function(a, b)
+		return a > b
+	end)
+	local list = {}
+	for _, id in ipairs(ids) do
+		local stats = Stats.Compute(db, now, id)
+		local live = db.session ~= nil and db.session.id == id
+		list[#list + 1] = {
+			id = id,
+			startAt = seen[id],
+			endAt = seen[id] + stats.elapsed,
+			live = live,
+			stats = stats,
+		}
+	end
+	return list
 end

@@ -7,8 +7,19 @@ local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 ns.defaults = {
 	runs = {},
 	npcNames = {},
-	hud = { shown = true, auto = true, x = 380, y = 120 },
+	profs = {}, -- [character] = { skin = true, herb = true }: professions seen in use
+	sessions = {},
+	log = {},
+	-- rx / ry: where the panel's top-right corner sits from the screen's centre.
+	-- It is pinned by that corner so it does not jump when it changes size.
+	hud = { shown = true, auto = true, compact = true, rx = 620, ry = 260 },
 	debug = false,
+	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
+	sounds = { on = true, good = 100, great = 20000, version = 3 },
+	useAuction = true, -- value drops at Auctionator's price when it beats the vendor
+	junk = {},         -- grey item ids looted in the instance (see src/Junk.lua)
+	junkAuto = false,  -- destroy those greys automatically
+	junkKeep = 10000,  -- ...but never a stack worth this much copper at auction
 	-- route is filled from Data.defaultRoute on first load; an emptied route is kept
 }
 
@@ -34,7 +45,20 @@ local function LoadSaved()
 		MaraFarmerDB = {}
 	end
 	local db = MaraFarmerDB
+	-- Earlier builds saved other cut-offs (1g / 3g, then a 30s floor that kept
+	-- a 28s drop silent in a real run). The user asked for a coin on anything
+	-- under the cha-ching, so move saved values to the current defaults once.
+	if type(db.sounds) == "table" and db.sounds.version ~= 3 then
+		db.sounds.good, db.sounds.great, db.sounds.version = 100, 20000, 3
+	end
+	-- Panels saved before the compact view were placed by their centre (x / y).
+	if type(db.hud) == "table" and db.hud.x and not db.hud.rx then
+		db.hud.rx, db.hud.ry = db.hud.x + 170, db.hud.y + 150
+	end
 	ApplyDefaults(db, ns.defaults)
+	if type(db.hud) == "table" then
+		db.hud.x, db.hud.y = nil, nil
+	end
 	if type(db.route) ~= "table" then
 		db.route = {}
 		for id in pairs(Data.defaultRoute) do
@@ -76,15 +100,32 @@ local function PrintStats(sessionOnly)
 	print("  Gold: " .. ns.Money(s.gold) .. " (coin " .. ns.Money(s.coin) .. ", items at vendor price "
 		.. ns.Money(s.itemValue) .. "), " .. ns.Money(s.avgGold) .. " a run.")
 	print("  Per hour: " .. (s.perHour and ns.Money(s.perHour) or "-") .. " over " .. ns.Duration(s.elapsed)
-		.. " played; " .. (s.insidePerHour and ns.Money(s.insidePerHour) or "-")
-		.. " counting only the " .. ns.Duration(s.inside) .. " inside.")
+		.. " played; " .. (s.killPerHour and ns.Money(s.killPerHour) or "-")
+		.. " counting only the " .. ns.Duration(s.killTime) .. " of run time.")
+	if s.market > s.gold then
+		print("  With auction prices where they beat the vendor: " .. ns.Money(s.market) .. ", "
+			.. (s.marketPerHour and ns.Money(s.marketPerHour) or "-") .. " an hour.")
+	end
+	local known = db.open and db.profs[db.open.char]
+	local hours = s.elapsed / 3600
+	print("  Where it came from - vendor / auction value, share, a run, an hour:")
+	for _, row in ipairs(Stats.Rows(s.buckets, s.gold, known)) do
+		local count = (row.key ~= "coin" and row.key ~= "other") and (" (" .. row.count .. ")") or ""
+		print(string.format("    %s%s: %s / %s, %d%%, %s a run, %s an hour", row.label, count,
+			ns.Money(row.vendor), ns.Money(row.market), row.share * 100 + 0.5,
+			ns.Money(row.vendor / s.runs), hours > 0 and ns.Money(row.vendor / hours) or "-"))
+	end
+	if s.splitRuns < s.runs then
+		print("    (" .. ns.Count(s.runs - s.splitRuns, "run") .. " from before sources were recorded:"
+			.. " their items are under Other.)")
+	end
 	print("  Actually sold to vendors: " .. ns.Money(s.vendored) .. ", spent there (repairs, reagents): "
 		.. ns.Money(s.spent) .. ".")
 	if s.bestClear then
 		print("  Clear time: best " .. ns.Duration(s.bestClear) .. " (run #" .. s.bestClearRun .. "), average "
 			.. ns.Duration(s.avgClear) .. ", last " .. ns.Duration(s.lastClear) .. ".")
 	end
-	print("  Average run " .. ns.Duration(s.avgDuration) .. " inside"
+	print("  Average run " .. ns.Duration(s.avgTime) .. ", " .. ns.Duration(s.avgDuration) .. " inside"
 		.. (s.avgCycle and (", " .. ns.Duration(s.avgCycle) .. " from one entry to the next") or "") .. ".")
 	print(string.format("  Extra mobs looted: %d (%.1f a run). Pulls: %d, in combat %s, deaths %d.",
 		s.trashTotal, s.avgTrash, s.pulls, ns.Duration(s.combat), s.deaths))
@@ -101,7 +142,7 @@ local function PrintRuns(count)
 	for i = math.max(1, #runs - count + 1), #runs do
 		local run = runs[i]
 		print(string.format("  #%d  %s  %s  %s  %d bosses, %d extra mobs%s",
-			run.id, date("%m-%d %H:%M", run.startAt), ns.Duration(Run.Duration(run, now)),
+			run.id, date("%m-%d %H:%M", run.startAt), ns.Duration(Run.Time(run, now)),
 			ns.Money(Run.Gold(run)), #run.kills, run.trashTotal,
 			run.clearAt and (", clear " .. ns.Duration(run.clearAt)) or ""))
 	end
@@ -132,7 +173,8 @@ local function PrintMobs()
 		ns.Print("No extra mobs looted yet.")
 		return
 	end
-	ns.Print(string.format("Extra mobs looted: %d over %d runs (%.1f a run).", s.trashTotal, s.runs, s.avgTrash))
+	ns.Print(string.format("Extra mobs looted: %d over %d runs (%.1f a run).",
+		s.trashTotal, s.runs, s.avgTrash))
 	for _, npc in ipairs(Sorted(s.trash, function(count) return count end)) do
 		print(string.format("  %s: %d", ns.db.npcNames[npc] or ("NPC " .. npc), s.trash[npc]))
 	end
@@ -155,7 +197,24 @@ local function PrintLoot()
 	ns.Print(s.itemCount .. " items looted over " .. s.runs .. " runs: " .. table.concat(parts, ", ") .. ".")
 	for _, key in ipairs(Sorted(s.items, function(item) return item.count end)) do
 		local item = s.items[key]
-		print(string.format("  %s x%d (%s each at a vendor)", tostring(item.name), item.count, ns.Money(item.value)))
+		print(string.format("  %s x%d (%s each at a vendor%s)", tostring(item.name), item.count,
+			ns.Money(item.value), item.ah and (", " .. ns.Money(item.ah) .. " at auction") or ""))
+	end
+	for _, kind in ipairs({ "skin", "herb" }) do
+		if s.gathered[kind] > 0 then
+			local names = {}
+			for _, name in ipairs(Sorted(s.gather[kind], function(count) return count end)) do
+				names[#names + 1] = name .. " x" .. s.gather[kind][name]
+			end
+			local casts = s.casts[kind]
+			print(string.format("  %s: %d items%s (%.1f a run) - %s", kind == "skin" and "Skinning" or "Herbs",
+				s.gathered[kind],
+				casts > 0 and (" from " .. casts .. (kind == "skin" and " corpses skinned" or " nodes picked")) or "",
+				s.gathered[kind] / s.runs, table.concat(names, ", ")))
+		end
+	end
+	if s.destroyed > 0 then
+		print("  Grey items destroyed for bag space: " .. s.destroyed .. ".")
 	end
 end
 
@@ -185,11 +244,15 @@ end
 
 local function Help()
 	ns.Print("version " .. ns.Version())
-	print("  /mf - show or hide the tracker panel")
+	print("  /mf - show or hide the tracker panel;  /mf mini, /mf full - small or detailed view")
 	print("  /mf stats - all-time numbers;  /mf session - this session's")
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
 	print("  /mf route [boss] - list, or add / remove, the bosses that make a full clear")
+	print("  /mf history - earlier sessions and their runs;  /mf new - end this session")
+	print("  /mf config - settings (also the cog on the panel)")
+	print("  /mf junk - destroy the grey items you looted in Maraudon")
+	print("  /mf sound - turn sounds on or off;  /mf sound test - hear each one")
 	print("  /mf end - close the current run now;  /mf pos - put the panel back")
 	print("  /mf debug - print each tracked event;  /mf wipe confirm - delete all saved runs")
 end
@@ -201,6 +264,8 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	local db = ns.db
 	if command == "" then
 		ns.UI.Toggle()
+	elseif command == "mini" or command == "full" or command == "more" or command == "less" then
+		ns.UI.SetCompact(command == "mini" or command == "less")
 	elseif command == "stats" then
 		PrintStats(false)
 	elseif command == "session" then
@@ -215,6 +280,21 @@ SlashCmdList["MARAFARMER"] = function(msg)
 		PrintLoot()
 	elseif command == "route" then
 		Route(rest)
+	elseif command == "history" then
+		ns.History.Toggle()
+	elseif command == "new" then
+		ns.Tracker.NewSession()
+	elseif command == "config" or command == "settings" or command == "options" then
+		ns.Settings.Toggle()
+	elseif command == "junk" then
+		ns.Junk.Sweep(true)
+	elseif command == "sound" then
+		if rest == "test" then
+			ns.Sound.Test()
+		else
+			db.sounds.on = not db.sounds.on
+			ns.Print("Sounds " .. (db.sounds.on and "on." or "off.") .. " /mf sound test plays them.")
+		end
 	elseif command == "end" then
 		local closed = Run.Finish(db)
 		ns.Print(closed and ("Run #" .. closed.id .. " closed.") or "No run with anything in it to close.")
@@ -231,7 +311,7 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	elseif command == "wipe" then
 		if rest == "confirm" then
 			db.runs, db.open, db.session, db.lastAt = {}, nil, nil, nil
-			db.runSeq, db.sessionSeq, db.resetSeen = nil, nil, nil
+			db.runSeq, db.sessionSeq, db.resetSeen, db.sessions = nil, nil, nil, {}
 			ns.Print("All saved runs deleted.")
 			ns.Tracker.CheckZone()
 		else
@@ -259,5 +339,6 @@ ns.On("PLAYER_LOGIN", function()
 	if ns.db.hud.shown then
 		ns.UI.Show()
 	end
+	ns.Debug("loaded on", ns.Call(UnitName, "player"), "version", ns.Version())
 	ns.Print("loaded. /mf shows the tracker, /mf help lists the commands.")
 end)

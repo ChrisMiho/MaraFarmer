@@ -24,5 +24,6 @@ if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item (Join-Path $repo "$name.toc"), (Join-Path $repo "LICENSE") $dest
 Copy-Item (Join-Path $repo "src") $dest -Recurse
+Copy-Item (Join-Path $repo "media") $dest -Recurse
 
 Write-Host "Installed to $dest - type /reload in game."

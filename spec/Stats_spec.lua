@@ -88,4 +88,126 @@ describe("Stats", function()
 		assert.equal(1, s.runs)
 		assert.equal(17000, s.gold)
 	end)
+
+	it("keeps the time after the last run when a session is ended", function()
+		clear(T, 240, 5000)
+		-- Out at T+270, eight more minutes on the bank alt, then the session is ended.
+		assert.equal(1, Run.EndSession(db, T + 750))
+		assert.is_nil(db.open)
+		assert.is_nil(db.session)
+		local s = Stats.Compute(db, T + 99999)
+		assert.equal(750, s.elapsed)
+		assert.equal(15000 / 750 * 3600, s.perHour)
+	end)
+
+	it("starts a new session with the next run after one was ended", function()
+		clear(T, 240, 5000)
+		Run.EndSession(db, T + 300)
+		clear(T + 400, 200, 7000)
+		assert.equal(2, db.open.session)
+		local sessions = Stats.Sessions(db, T + 700)
+		assert.equal(2, #sessions)
+		assert.equal(2, sessions[1].id)
+		assert.is_true(sessions[1].live)
+		assert.equal(1, sessions[2].id)
+		assert.is_false(sessions[2].live)
+		assert.equal(1, sessions[2].stats.runs)
+		assert.equal(300, sessions[2].stats.elapsed)
+	end)
+
+	it("times a run to its last route boss, not to when the player left", function()
+		clear(T, 240, 5000)
+		assert.equal(240, Run.Time(db.open, T + 900))
+		assert.equal(270, Run.Duration(db.open, T + 900))
+		local s = Stats.Compute(db, T + 900)
+		assert.equal(240, s.killTime)
+		assert.equal(240, s.avgTime)
+		assert.equal(15000 / 240 * 3600, s.killPerHour)
+	end)
+
+	it("times a run that never cleared to when the player left", function()
+		Run.Enter(db, T, "Me", false)
+		Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
+		assert.equal(80, Run.Time(db.open, T + 80))
+		Run.Leave(db, T + 100)
+		assert.equal(100, Run.Time(db.open, T + 900))
+	end)
+
+	describe("buckets", function()
+		local function sourced()
+			Run.Enter(db, T, "Me", false)
+			Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
+			Run.Loot(db, T + 51, { id = 1, name = "Blue", quality = 3, count = 1, value = 20000, source = "boss" })
+			Run.Loot(db, T + 52, { id = 2, name = "Green", quality = 2, count = 1, value = 3000, ah = 50000,
+				source = "mob" })
+			Run.Loot(db, T + 53, { id = 3, name = "Leather", quality = 1, count = 2, value = 500,
+				kind = "skin", source = "boss" })
+			Run.Gathered(db, T + 53, "skin")
+			Run.Loot(db, T + 54, { id = 4, name = "Chest Thing", quality = 1, count = 1, value = 1000 })
+			Run.Corpses(db, T + 55, { { guid = "a", npc = 1 }, { guid = "b", npc = 1 } }, ns.Data.bosses)
+			Run.Money(db, T + 56, 5000, false, { boss = 4000, mob = 1000, other = 0 })
+		end
+
+		it("splits a run into bosses, mobs, professions and raw gold", function()
+			sourced()
+			local b = Stats.RunBuckets(db.open)
+			assert.same({ vendor = 20000, market = 20000, count = 1 }, b.boss)
+			assert.same({ vendor = 3000, market = 50000, count = 2 }, b.mob)
+			assert.same({ vendor = 1000, market = 1000, count = 1 }, b.skin)
+			assert.same({ vendor = 5000, market = 5000, count = 0 }, b.coin)
+			assert.same({ vendor = 1000, market = 1000, count = 0 }, b.other)
+			assert.same({ vendor = 0, market = 0, count = 0 }, b.herb)
+		end)
+
+		it("adds up to the run's gold at both prices", function()
+			sourced()
+			local vendor, market = 0, 0
+			for _, bucket in pairs(Stats.RunBuckets(db.open)) do
+				vendor, market = vendor + bucket.vendor, market + bucket.market
+			end
+			assert.equal(Run.Gold(db.open), vendor)
+			assert.equal(Run.Market(db.open), market)
+		end)
+
+		it("lists only the professions in use", function()
+			sourced()
+			local keys = {}
+			for _, row in ipairs(Stats.Rows(Stats.RunBuckets(db.open), Run.Gold(db.open), nil)) do
+				keys[#keys + 1] = row.key
+			end
+			assert.same({ "boss", "mob", "skin", "coin", "other" }, keys)
+		end)
+
+		it("shows a known profession before anything is gathered, and hides an empty Other", function()
+			Run.Enter(db, T, "Me", false)
+			local keys = {}
+			for _, row in ipairs(Stats.Rows(Stats.RunBuckets(db.open), 0, { skin = true })) do
+				keys[#keys + 1] = row.key
+			end
+			assert.same({ "boss", "mob", "skin", "coin" }, keys)
+		end)
+
+		it("gives each row its share of the vendor gold", function()
+			sourced()
+			local rows = Stats.Rows(Stats.RunBuckets(db.open), Run.Gold(db.open), nil)
+			assert.equal(20000 / 30000, rows[1].share)
+		end)
+
+		it("puts a run saved before sources existed under raw gold and other", function()
+			clear(T, 240, 5000)
+			db.open.by = nil
+			local b = Stats.RunBuckets(db.open)
+			assert.equal(5000, b.coin.vendor)
+			assert.equal(10000, b.other.vendor)
+			assert.equal(0, b.boss.vendor)
+		end)
+
+		it("totals buckets over a session", function()
+			sourced()
+			local s = Stats.Compute(db, T + 100)
+			assert.equal(20000, s.buckets.boss.vendor)
+			assert.equal(50000, s.buckets.mob.market)
+			assert.equal(1, s.splitRuns)
+		end)
+	end)
 end)
