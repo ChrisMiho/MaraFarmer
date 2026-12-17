@@ -1,0 +1,239 @@
+local addonName, ns = ...
+
+-- Shared helpers. Values this client hands an addon may be "secret": they throw
+-- when compared, indexed or concatenated. Anything read from the game goes
+-- through Plain or Call before it is used or saved.
+
+ns.name = addonName
+
+local issecret = issecretvalue
+
+local function Plain(value, fallback)
+	if issecret and issecret(value) then
+		return fallback
+	end
+	return value
+end
+ns.Plain = Plain
+
+-- Calls a game function that may not exist or may throw; up to four plain results.
+function ns.Call(fn, ...)
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local ok, a, b, c, d = pcall(fn, ...)
+	if not ok then
+		return nil
+	end
+	return Plain(a), Plain(b), Plain(c), Plain(d)
+end
+
+function ns.Now()
+	local now = ns.Call(GetServerTime)
+	if type(now) == "number" then
+		return now
+	end
+	return time()
+end
+
+function ns.Version()
+	local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local version = ns.Call(getMeta, addonName, "Version")
+	-- The packager fills the version in at release time; a raw checkout has the token.
+	if type(version) ~= "string" or version:find("@", 1, true) then
+		return "dev"
+	end
+	return version
+end
+
+--------------------------------------------------------------------------
+-- Text
+--------------------------------------------------------------------------
+
+function ns.Duration(seconds)
+	if type(seconds) ~= "number" or seconds < 0 then
+		return "-"
+	end
+	seconds = math.floor(seconds + 0.5)
+	if seconds >= 3600 then
+		return string.format("%d:%02d:%02d", math.floor(seconds / 3600), math.floor(seconds % 3600 / 60), seconds % 60)
+	end
+	return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
+end
+
+local PLAIN = { g = "%s", s = "%s", c = "%s" }
+local COLOURED = { g = "|cffffd100%s|r", s = "|cffc7c7cf%s|r", c = "|cffeda55f%s|r" }
+
+local function Coins(copper, wrap)
+	if type(copper) ~= "number" then
+		return "-"
+	end
+	local sign = copper < 0 and "-" or ""
+	copper = math.floor(math.abs(copper) + 0.5)
+	local gold = math.floor(copper / 10000)
+	local silver = math.floor(copper % 10000 / 100)
+	local rest = copper % 100
+	if gold > 0 then
+		return sign .. wrap.g:format(gold .. "g") .. " " .. wrap.s:format(string.format("%02ds", silver))
+	elseif silver > 0 then
+		return sign .. wrap.s:format(silver .. "s") .. " " .. wrap.c:format(string.format("%02dc", rest))
+	end
+	return sign .. wrap.c:format(rest .. "c")
+end
+
+-- Copper as "12g 34s". Copper is dropped once there is gold, to keep it short.
+function ns.Coins(copper)
+	return Coins(copper, PLAIN)
+end
+
+-- Coins with the usual gold / silver / copper colours.
+function ns.Money(copper)
+	return Coins(copper, COLOURED)
+end
+
+function ns.Print(text)
+	print("|cffffd100MaraFarmer|r " .. tostring(text))
+end
+
+function ns.Debug(...)
+	if ns.db and ns.db.debug then
+		print("|cff888888MF|r", ...)
+	end
+end
+
+--------------------------------------------------------------------------
+-- Parsing what the game says
+--------------------------------------------------------------------------
+
+local patterns = {}
+
+-- "%2$s loots %1$s" -> a Lua pattern and which argument each capture is.
+local function FormatPattern(fmt)
+	local cached = patterns[fmt]
+	if cached then
+		return cached[1], cached[2]
+	end
+	local out, order, i, n = {}, {}, 1, 0
+	while i <= #fmt do
+		local pos, kind = fmt:match("^%%(%d+)%$([sd])", i)
+		local len
+		if pos then
+			len = #pos + 3
+		else
+			kind = fmt:match("^%%([sd])", i)
+			len = 2
+		end
+		if kind then
+			n = n + 1
+			order[n] = tonumber(pos) or n
+			out[#out + 1] = kind == "d" and "(%-?%d+)" or "(.-)"
+			i = i + len
+		else
+			local c = fmt:sub(i, i)
+			out[#out + 1] = (c:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+			i = i + 1
+		end
+	end
+	local pattern = "^" .. table.concat(out) .. "$"
+	patterns[fmt] = { pattern, order }
+	return pattern, order
+end
+
+-- The arguments `text` was formatted with, in argument order, or nil.
+function ns.MatchFormat(text, fmt)
+	if type(text) ~= "string" or type(fmt) ~= "string" or fmt == "" then
+		return nil
+	end
+	local pattern, order = FormatPattern(fmt)
+	local found = { text:match(pattern) }
+	if #found == 0 or #found ~= #order then
+		return nil
+	end
+	local args = {}
+	for i, position in ipairs(order) do
+		args[position] = found[i]
+	end
+	return unpack(args, 1, #order)
+end
+
+-- The item link and count from one of the player's own loot lines, or nil.
+-- `multiple` and `single` are the client's LOOT_ITEM_SELF_MULTIPLE / LOOT_ITEM_SELF.
+function ns.ParseLoot(text, multiple, single)
+	-- Multiple first: the single format also matches "[Item]x3".
+	local link, count = ns.MatchFormat(text, multiple)
+	if link then
+		return link, tonumber(count) or 1
+	end
+	link = ns.MatchFormat(text, single)
+	if link then
+		return link, 1
+	end
+	return nil
+end
+
+function ns.ItemID(link)
+	if type(link) ~= "string" then
+		return nil
+	end
+	return tonumber(link:match("item:(%d+)"))
+end
+
+-- "Creature-0-4372-349-1234-13596-00004A2B3C" -> 13596
+function ns.NpcID(guid)
+	if type(guid) ~= "string" then
+		return nil
+	end
+	local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+	if kind == "Creature" or kind == "Vehicle" then
+		return tonumber(id)
+	end
+	return nil
+end
+
+--------------------------------------------------------------------------
+-- Events and timers
+--------------------------------------------------------------------------
+
+local handlers = {}
+local reported = {}
+local frame
+
+-- Runs fn; an error is told once in chat instead of breaking the game's UI.
+function ns.Protect(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok and not reported[err] then
+		reported[err] = true
+		ns.Print("error: " .. tostring(err))
+	end
+	return ok
+end
+
+-- fn(...) on `event`. An event this client does not know is skipped quietly.
+function ns.On(event, fn)
+	if not frame then
+		frame = CreateFrame("Frame")
+		frame:SetScript("OnEvent", function(_, name, ...)
+			local list = handlers[name]
+			for i = 1, #list do
+				ns.Protect(list[i], ...)
+			end
+		end)
+	end
+	if not handlers[event] then
+		if not pcall(frame.RegisterEvent, frame, event) then
+			ns.missingEvents = ns.missingEvents or {}
+			ns.missingEvents[#ns.missingEvents + 1] = event
+			return false
+		end
+		handlers[event] = {}
+	end
+	local list = handlers[event]
+	list[#list + 1] = fn
+	return true
+end
+
+function ns.After(seconds, fn)
+	C_Timer.After(seconds, function()
+		ns.Protect(fn)
+	end)
+end

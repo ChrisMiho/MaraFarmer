@@ -1,0 +1,15 @@
+package-as: MaraFarmer
+
+# No libraries. If one is needed, add it under "externals:" pinned to a release
+# tag, and never commit Libs/.
+
+# Development files that must not ship in the addon zip
+ignore:
+  - spec
+  - scripts
+  - docs
+  - CLAUDE.md
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown

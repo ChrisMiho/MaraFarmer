@@ -1,0 +1,23 @@
+local ADDON_NAME = "MaraFarmer"
+
+-- Runs an addon file the way the game does: with the addon name and the shared
+-- namespace table as its two arguments.
+function _G.LoadAddonFile(path, ns)
+	ns = ns or {}
+	local chunk, err = loadfile(path)
+	if not chunk then
+		error(err, 2)
+	end
+	chunk(ADDON_NAME, ns)
+	return ns
+end
+
+-- The files with no game calls at load time, in .toc order.
+function _G.LoadModel()
+	local ns = {}
+	LoadAddonFile("src/Util.lua", ns)
+	LoadAddonFile("src/Data.lua", ns)
+	LoadAddonFile("src/Run.lua", ns)
+	LoadAddonFile("src/Stats.lua", ns)
+	return ns
+end

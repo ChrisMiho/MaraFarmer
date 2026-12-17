@@ -1,0 +1,28 @@
+# Lints, tests, then copies the addon into the game's AddOns folder so it can be
+# tried with /reload. Nothing is installed if a check fails.
+# Usage:  powershell -File scripts/install.ps1 [-AddOnsPath <path>]
+param(
+    [string]$AddOnsPath = "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns"
+)
+
+$ErrorActionPreference = "Stop"
+$repo = Split-Path -Parent $PSScriptRoot
+$name = "MaraFarmer"
+
+if (-not (Test-Path $AddOnsPath)) { throw "AddOns folder not found: $AddOnsPath" }
+
+Push-Location $repo
+try {
+    & luacheck . --no-color -q
+    if ($LASTEXITCODE -ne 0) { throw "luacheck failed; nothing was installed." }
+    & busted
+    if ($LASTEXITCODE -ne 0) { throw "busted failed; nothing was installed." }
+} finally { Pop-Location }
+
+$dest = Join-Path $AddOnsPath $name
+if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+New-Item -ItemType Directory -Force $dest | Out-Null
+Copy-Item (Join-Path $repo "$name.toc"), (Join-Path $repo "LICENSE") $dest
+Copy-Item (Join-Path $repo "src") $dest -Recurse
+
+Write-Host "Installed to $dest - type /reload in game."

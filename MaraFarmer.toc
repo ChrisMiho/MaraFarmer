@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: MaraFarmer
+## Notes: Tracks your Maraudon gold farm: run times, boss splits, gold per hour, loot and the extra mobs you drag along.
+## Author: ChrisMiho
+## Version: @project-version@
+## X-Website: https://github.com/ChrisMiho/MaraFarmer
+## X-License: MIT
+## SavedVariables: MaraFarmerDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## Category: Dungeons & Raids
+
+src\Util.lua
+src\Data.lua
+src\Run.lua
+src\Stats.lua
+src\Tracker.lua
+src\UI.lua
+src\Init.lua

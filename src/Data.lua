@@ -1,0 +1,69 @@
+local _, ns = ...
+
+-- What MaraFarmer knows about Maraudon. Bosses are keyed by creature (NPC) id
+-- everywhere; `encounters` maps the id the encounter events give to that key.
+-- Ids are the ones DBM-Party-Vanilla uses for this client.
+
+local Data = {
+	instanceID = 349,
+
+	bosses = {
+		[13282] = "Noxxion",
+		[12258] = "Razorlash",
+		[12236] = "Lord Vyletongue",
+		[12237] = "Meshlok the Harvester", -- rare spawn, no encounter events
+		[12225] = "Celebras the Cursed",
+		[12203] = "Landslide",
+		[13601] = "Tinkerer Gizlock",
+		[13596] = "Rotgrip",
+		[12201] = "Princess Theradras",
+	},
+
+	encounters = {
+		[422] = 13282,
+		[423] = 12258,
+		[424] = 12236,
+		[425] = 12225,
+		[426] = 12203,
+		[427] = 13601,
+		[428] = 13596,
+		[429] = 12201,
+	},
+
+	-- Display order (the order a full clear meets them).
+	order = { 13282, 12258, 12236, 12237, 12225, 12203, 13601, 13596, 12201 },
+
+	-- The bosses a farm run must kill to count as a clear. Changed with /mf route.
+	defaultRoute = { [13601] = true, [13596] = true, [12201] = true },
+}
+ns.Data = Data
+
+-- The boss key for an encounter id and/or boss name, or nil.
+function Data.Boss(encounterID, name)
+	local npc = Data.encounters[encounterID]
+	if npc then
+		return npc
+	end
+	if type(name) == "string" then
+		for id, bossName in pairs(Data.bosses) do
+			if bossName == name then
+				return id
+			end
+		end
+	end
+	return nil
+end
+
+-- The first boss whose name contains `text` (case-insensitive), or nil.
+function Data.Find(text)
+	if type(text) ~= "string" or text == "" then
+		return nil
+	end
+	text = text:lower()
+	for _, id in ipairs(Data.order) do
+		if Data.bosses[id]:lower():find(text, 1, true) then
+			return id
+		end
+	end
+	return nil
+end

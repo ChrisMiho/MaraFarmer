@@ -1,0 +1,89 @@
+name: Release
+
+# Runs when a version tag such as v0.1.0 is pushed. The packager stamps the
+# version into the .toc, builds the zip and attaches it to a GitHub release (a
+# pre-release when the tag has "alpha" or "beta" in its name). The cycle is in
+# the /release skill (.claude/skills/release/SKILL.md).
+#
+# Every release name carries the addon name: the zip and the CurseForge file
+# are "MaraFarmer-<version>", the GitHub release "MaraFarmer <version>".
+#
+# CurseForge: not set up yet. To turn it on, create the project, put its ID in
+# CURSEFORGE_PROJECT_ID below and as "## X-Curse-Project-ID: <id>" in
+# MaraFarmer.toc, and add the CF_API_KEY repository secret. Alphas are never
+# sent to CurseForge: nobody has played them.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  ADDON_NAME: MaraFarmer
+  CURSEFORGE_PROJECT_ID: ""
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, for the changelog
+
+      # Stops the release before any upload if the names or the CurseForge
+      # project ID in the repo are not this addon's.
+      - name: Check this is MaraFarmer
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          toc="$ADDON_NAME.toc"
+          [ -f "$toc" ] || fail "$toc not found"
+          package_as="$(sed -n 's/^package-as: *//p' .pkgmeta | tr -d '\r')"
+          [ "$package_as" = "$ADDON_NAME" ] || fail ".pkgmeta package-as is '$package_as', expected '$ADDON_NAME'"
+          title="$(sed -n 's/^## Title: *//p' "$toc" | tr -d '\r')"
+          [ "$title" = "$ADDON_NAME" ] || fail "$toc Title is '$title', expected '$ADDON_NAME'"
+          cf_id="$(sed -n 's/^## X-Curse-Project-ID: *//p' "$toc" | tr -d '\r')"
+          [ "$cf_id" = "$CURSEFORGE_PROJECT_ID" ] || fail "$toc X-Curse-Project-ID is '$cf_id', expected '$CURSEFORGE_PROJECT_ID'"
+          echo "OK: $ADDON_NAME, CurseForge project '${cf_id:-none yet}'"
+
+      # A full release ships CHANGELOG.md as its notes, so drop the
+      # "## [Unreleased]" heading (in this build only, never committed).
+      # Anything still under it was not moved under the new version heading,
+      # so stop rather than ship it under the wrong version. Alphas and betas
+      # ship the changelog as it stands.
+      - name: Drop the Unreleased heading from the changelog
+        if: ${{ !contains(github.ref_name, 'alpha') && !contains(github.ref_name, 'beta') }}
+        run: |
+          leftover="$(awk '/^## \[Unreleased\]/{f=1; next} /^## /{f=0} f && NF' CHANGELOG.md)"
+          if [ -n "$leftover" ]; then
+            echo "::error::CHANGELOG.md still has notes under [Unreleased]. Move them under the $GITHUB_REF_NAME heading, then re-tag."
+            echo "$leftover"
+            exit 1
+          fi
+          awk '/^## \[Unreleased\]/{f=1; next} /^## /{f=0} !f' CHANGELOG.md > CHANGELOG.tmp
+          mv CHANGELOG.tmp CHANGELOG.md
+          top="$(grep -m1 '^## ' CHANGELOG.md | tr -d '\r')"
+          case "$top" in
+            "## [${GITHUB_REF_NAME#v}]"*) echo "Changelog starts at: $top" ;;
+            *) echo "::error::CHANGELOG.md starts at '$top', expected a '## [${GITHUB_REF_NAME#v}]' heading for $GITHUB_REF_NAME."; exit 1 ;;
+          esac
+
+      # -n "<zip name>:<CurseForge file name>". The packager's default
+      # CurseForge name is the bare version; this puts the addon name first.
+      - uses: BigWigsMods/packager@v2.6.1
+        with:
+          args: -n "{package-name}-{project-version}:{package-name}-{project-version}"
+        env:
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+          CF_API_KEY: ${{ !contains(github.ref_name, 'alpha') && secrets.CF_API_KEY || '' }}
+
+      # The packager always titles the GitHub release with the bare tag.
+      - name: Put the addon name in the GitHub release title
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$ADDON_NAME $GITHUB_REF_NAME"
