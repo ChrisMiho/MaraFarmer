@@ -32,8 +32,9 @@ local _, ns = ...
 -- gather = { herb = { [name] = count }, skin = { ... }, mine = { ... } } (what was gathered),
 -- casts = { skin, herb, mine } (how many corpses skinned / nodes picked),
 -- destroyed / destroyedValue,
--- loot = { [itemID] = { name, q (quality), n (count), v (vendor each), w (worth each),
--- b (bind type or nil), k (gathering kind or nil) } } (absent on older runs),
+-- loot = { [itemID] = { name, q (quality), n (count), v (vendor each), w (worth each, latest pickup),
+-- wt (worth total, exact against marketValue),
+-- b (bind type or nil), k (gathering kind or nil) } } (absent on older runs; partial on a run open across an upgrade),
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths.
 
 local Run = {}
@@ -366,10 +367,15 @@ function Run.Loot(db, now, item)
 		run.loot = run.loot or {}
 		local entry = run.loot[item.id]
 		if not entry then
-			entry = { name = item.name, q = quality, n = 0, v = item.value or 0, w = worth, b = item.bind, k = item.kind }
+			entry = {
+				name = item.name, q = quality, n = 0, v = item.value or 0, w = worth, wt = 0,
+				b = item.bind, k = item.kind,
+			}
 			run.loot[item.id] = entry
 		end
 		entry.n = entry.n + count
+		entry.w = worth
+		entry.wt = entry.wt + worth * count
 	end
 	if quality >= Run.KEEP_QUALITY or worth * count >= Run.KEEP_WORTH then
 		run.items[#run.items + 1] = {
@@ -419,6 +425,7 @@ function Run.Destroyed(db, now, count, value, worth, itemID)
 	local entry = itemID and run.loot and run.loot[itemID]
 	if entry then
 		entry.n = entry.n - count
+		entry.wt = math.max(0, entry.wt - (worth or value) * count)
 		if entry.n <= 0 then
 			run.loot[itemID] = nil
 		end
