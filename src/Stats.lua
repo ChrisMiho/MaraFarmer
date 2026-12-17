@@ -30,9 +30,10 @@ end
 -- The breakdown the player asked for: what bosses dropped, what mobs dropped,
 -- what each profession gathered, and raw coin picked up. "other" is what could
 -- not be placed: chests, and every item of a run saved before sources existed.
-Stats.BUCKETS = { "boss", "mob", "skin", "herb", "coin", "other" }
+Stats.BUCKETS = { "boss", "mob", "skin", "herb", "mine", "coin", "other" }
 Stats.LABELS = {
-	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbs", coin = "Raw gold", other = "Other",
+	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbalism", mine = "Mining",
+	coin = "Raw gold", other = "Other",
 }
 
 function Stats.NewBuckets()
@@ -52,7 +53,7 @@ function Stats.RunBuckets(run)
 	for source, bucket in pairs(run.by or {}) do
 		local key = source
 		if source == "gather" then
-			local herbsOnly = run.gather and next(run.gather.herb) and not next(run.gather.skin)
+			local herbsOnly = run.gather and next(run.gather.herb or {}) and not next(run.gather.skin or {})
 			key = herbsOnly and "herb" or "skin"
 		end
 		if key ~= "other" and buckets[key] then
@@ -67,8 +68,9 @@ function Stats.RunBuckets(run)
 	buckets.other.market = math.max(0, (run.marketValue or run.itemValue) - placedMarket)
 	buckets.boss.count = #run.kills
 	buckets.mob.count = run.trashTotal
-	buckets.skin.count = run.casts and run.casts.skin or 0
-	buckets.herb.count = run.casts and run.casts.herb or 0
+	for _, entry in ipairs(ns.Data.gathering) do
+		buckets[entry.key].count = run.casts and run.casts[entry.key] or 0
+	end
 	return buckets
 end
 
@@ -82,7 +84,7 @@ function Stats.Rows(buckets, total, known)
 		local bucket = buckets[key]
 		local used = bucket.vendor > 0 or bucket.market > 0 or bucket.count > 0
 		local show = true
-		if key == "skin" or key == "herb" then
+		if ns.Data.Gathering(key) then
 			show = used or (known and known[key]) or false
 		elseif key == "other" then
 			show = bucket.vendor > 0 or bucket.market > 0
@@ -103,7 +105,7 @@ end
 --   splitRuns = how many of the runs recorded sources (earlier ones did not,
 --   and their items are all in buckets.other)
 --   market (gold with auction prices where better), marketPerHour, destroyed
---   gather.herb / gather.skin = { [name] = count }, gathered.herb / .skin = totals
+--   gather[key] = { [name] = count }, gathered[key] = totals, casts[key] (key per Data.gathering)
 --   runs, clears, gold, coin, itemValue, vendored, spent, itemCount
 --   killTime (run times: entry to last route boss), inside (seconds spent in
 --   the instance), elapsed (seconds of the sessions,
@@ -117,12 +119,15 @@ function Stats.Compute(db, now, sessionID)
 		runs = 0, clears = 0,
 		gold = 0, market = 0, destroyed = 0, splitRuns = 0,
 		buckets = Stats.NewBuckets(),
-		gather = { herb = {}, skin = {} }, gathered = { herb = 0, skin = 0 }, casts = { herb = 0, skin = 0 },
+		gather = {}, gathered = {}, casts = {},
 		coin = 0, itemValue = 0, vendored = 0, spent = 0, itemCount = 0,
 		inside = 0, killTime = 0, elapsed = 0,
 		trashTotal = 0, pulls = 0, combat = 0, deaths = 0,
 		bosses = {}, trash = {}, items = {}, quality = {},
 	}
+	for _, entry in ipairs(ns.Data.gathering) do
+		s.gather[entry.key], s.gathered[entry.key], s.casts[entry.key] = {}, 0, 0
+	end
 	local sumClear, cycles, sumCycle = 0, 0, 0
 	local spans, previous = {}, nil
 
@@ -142,12 +147,13 @@ function Stats.Compute(db, now, sessionID)
 		s.market = s.market + Run.Market(run)
 		s.destroyed = s.destroyed + (run.destroyed or 0)
 		if run.casts then
-			s.casts.skin = s.casts.skin + (run.casts.skin or 0)
-			s.casts.herb = s.casts.herb + (run.casts.herb or 0)
+			for key in pairs(s.casts) do
+				s.casts[key] = s.casts[key] + (run.casts[key] or 0)
+			end
 		end
 		if run.gather then
 			for kind, tally in pairs(run.gather) do
-				for name, count in pairs(tally) do
+				for name, count in pairs(s.gather[kind] and tally or {}) do
 					s.gather[kind][name] = (s.gather[kind][name] or 0) + count
 					s.gathered[kind] = s.gathered[kind] + count
 				end

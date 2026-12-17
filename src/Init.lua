@@ -7,7 +7,7 @@ local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 ns.defaults = {
 	runs = {},
 	npcNames = {},
-	profs = {}, -- [character] = { skin = true, herb = true }: professions seen in use
+	profs = {}, -- [character] = { skin = true, herb = true, mine = true }: professions seen in use
 	sessions = {},
 	log = {},
 	-- rx / ry: where the panel's top-right corner sits from the screen's centre.
@@ -200,14 +200,15 @@ local function PrintLoot()
 		print(string.format("  %s x%d (%s each at a vendor%s)", tostring(item.name), item.count,
 			ns.Money(item.value), item.ah and (", " .. ns.Money(item.ah) .. " at auction") or ""))
 	end
-	for _, kind in ipairs({ "skin", "herb" }) do
+	for _, entry in ipairs(Data.gathering) do
+		local kind = entry.key
 		if s.gathered[kind] > 0 then
 			local names = {}
 			for _, name in ipairs(Sorted(s.gather[kind], function(count) return count end)) do
 				names[#names + 1] = name .. " x" .. s.gather[kind][name]
 			end
 			local casts = s.casts[kind]
-			print(string.format("  %s: %d items%s (%.1f a run) - %s", kind == "skin" and "Skinning" or "Herbs",
+			print(string.format("  %s: %d items%s (%.1f a run) - %s", entry.label,
 				s.gathered[kind],
 				casts > 0 and (" from " .. casts .. (kind == "skin" and " corpses skinned" or " nodes picked")) or "",
 				s.gathered[kind] / s.runs, table.concat(names, ", ")))

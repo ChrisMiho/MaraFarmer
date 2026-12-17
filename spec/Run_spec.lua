@@ -1,5 +1,5 @@
 describe("Run", function()
-	local ns, Run, db
+	local ns, Run, Stats, db
 	local GIZLOCK, ROTGRIP, PRINCESS = 13601, 13596, 12201
 	local route = { [GIZLOCK] = true, [ROTGRIP] = true, [PRINCESS] = true }
 	local T = 1000000
@@ -7,6 +7,7 @@ describe("Run", function()
 	before_each(function()
 		ns = LoadModel()
 		Run = ns.Run
+		Stats = ns.Stats
 		db = { runs = {} }
 	end)
 
@@ -182,12 +183,25 @@ describe("Run", function()
 		assert.same({ herb = { Blindweed = 3 }, skin = { ["Thick Leather"] = 3 } }, db.open.gather)
 	end)
 
+	it("files mined ore under mine and counts the node", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Gathered(db, T + 5, "mine")
+		Run.Loot(db, T + 6, { id = 2772, name = "Iron Ore", count = 2, value = 150, kind = "mine" })
+		local run = db.open
+		assert.equal(1, run.casts.mine)
+		assert.equal(2, run.gather.mine["Iron Ore"])
+		assert.equal(300, run.by.mine.items)
+		local b = Stats.RunBuckets(run)
+		assert.equal(300, b.mine.vendor)
+		assert.equal(1, b.mine.count)
+	end)
+
 	it("counts corpses skinned and herbs picked", function()
 		Run.Enter(db, T, "Me", false)
 		Run.Gathered(db, T + 1, "skin")
 		Run.Gathered(db, T + 2, "skin")
 		Run.Gathered(db, T + 3, "herb")
-		assert.same({ skin = 2, herb = 1 }, db.open.casts)
+		assert.same({ skin = 2, herb = 1, mine = 0 }, db.open.casts)
 		Run.Leave(db, T + 10)
 		assert.is_nil(Run.Gathered(db, T + 11, "herb"))
 		assert.equal(1, db.open.casts.herb)

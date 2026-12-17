@@ -29,8 +29,8 @@ local _, ns = ...
 -- (vendor price of looted items), vendored / spent (real money at a merchant),
 -- marketValue (the same with auction prices where better), itemCount,
 -- quality = { [quality] = count }, items = { blue-or-better or valuable drops },
--- gather = { herb = { [name] = count }, skin = { ... } } (what was gathered),
--- casts = { skin, herb } (how many corpses skinned / nodes picked),
+-- gather = { herb = { [name] = count }, skin = { ... }, mine = { ... } } (what was gathered),
+-- casts = { skin, herb, mine } (how many corpses skinned / nodes picked),
 -- destroyed / destroyedValue,
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths.
 
@@ -301,7 +301,7 @@ function Run.BossKill(db, now, bossID, name, route, soft)
 	return run, kill, closed
 end
 
--- A run's loot by where it came from: by.boss, by.mob, by.skin and by.herb (the
+-- A run's loot by where it came from: by.boss, by.mob, by.skin, by.herb and by.mine (the
 -- professions) and by.other (chests, anything unattributed), each { coin, items
 -- (vendor value), market (auction prices where better), count }. A run from the
 -- first build of this has by.gather for skins and herbs together.
@@ -332,7 +332,7 @@ end
 
 -- item = { id, name, quality, count, value, ah, kind, source }: value is the
 -- vendor price of one, ah its auction price when it can be sold there, kind
--- "herb" or "skin" for gathered materials, source "boss" / "mob" / "other" for
+-- "skin", "herb" or "mine" for gathered materials, source "boss" / "mob" / "other" for
 -- what it was looted from. Gathered materials are their own source, whatever
 -- corpse they were skinned from.
 function Run.Loot(db, now, item)
@@ -349,13 +349,14 @@ function Run.Loot(db, now, item)
 	-- from the vendor total so the two never disagree about earlier loot.
 	run.marketValue = (run.marketValue or (run.itemValue - (item.value or 0) * count)) + worth * count
 	run.quality[quality] = (run.quality[quality] or 0) + count
-	local gathered = item.kind == "herb" or item.kind == "skin"
+	local gathered = item.kind ~= nil and ns.Data.Gathering(item.kind) ~= nil
 	local bucket = Bucket(run, gathered and item.kind or item.source or "other")
 	bucket.items = bucket.items + (item.value or 0) * count
 	bucket.market = bucket.market + worth * count
 	bucket.count = bucket.count + count
 	if gathered then
-		run.gather = run.gather or { herb = {}, skin = {} }
+		run.gather = run.gather or {}
+		run.gather[item.kind] = run.gather[item.kind] or {}
 		local tally = run.gather[item.kind]
 		tally[item.name] = (tally[item.name] or 0) + count
 	end
@@ -375,7 +376,12 @@ function Run.Gathered(db, now, kind)
 	if not run or not run.inside then
 		return nil
 	end
-	run.casts = run.casts or { skin = 0, herb = 0 }
+	if not run.casts then
+		run.casts = {}
+		for _, entry in ipairs(ns.Data.gathering) do
+			run.casts[entry.key] = 0
+		end
+	end
 	run.casts[kind] = (run.casts[kind] or 0) + 1
 	Touch(db, now)
 	return run

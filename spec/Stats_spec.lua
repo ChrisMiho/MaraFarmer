@@ -178,6 +178,33 @@ describe("Stats", function()
 			assert.same({ "boss", "mob", "skin", "coin", "other" }, keys)
 		end)
 
+		it("shows a mine row only when it is used or known", function()
+			Run.Enter(db, T, "Me", false)
+			local function keys(known)
+				local out = {}
+				for _, row in ipairs(Stats.Rows(Stats.RunBuckets(db.open), 0, known)) do
+					out[#out + 1] = row.key
+				end
+				return out
+			end
+			assert.same({ "boss", "mob", "coin" }, keys(nil))
+			assert.same({ "boss", "mob", "mine", "coin" }, keys({ mine = true }))
+			Run.Gathered(db, T + 1, "mine")
+			assert.same({ "boss", "mob", "mine", "coin" }, keys(nil))
+		end)
+
+		it("loads a run saved before mining existed", function()
+			local old = { id = 1, session = 1, startAt = T, endAt = T + 60, kills = {}, coin = 0, itemValue = 50,
+				vendored = 0, spent = 0, itemCount = 1, quality = {}, items = {}, trash = {}, trashTotal = 0,
+				pulls = 0, combat = 0, deaths = 0, casts = { skin = 1, herb = 0 }, gather = { herb = {}, skin = {} },
+				by = { skin = { coin = 0, items = 50, market = 50, count = 1 } } }
+			db.runs = { old }
+			local s = Stats.Compute(db, T + 100)
+			assert.equal(0, s.casts.mine)
+			assert.equal(0, s.buckets.mine.vendor)
+			assert.equal(50, s.buckets.skin.vendor)
+		end)
+
 		it("shows a known profession before anything is gathered, and hides an empty Other", function()
 			Run.Enter(db, T, "Me", false)
 			local keys = {}

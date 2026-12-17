@@ -188,7 +188,6 @@ end
 -- the items it shows are that kind (not whatever else is looted in the same
 -- few seconds). Herbs are also taken by class, which has not been seen to
 -- misfire.
-local SKINNING, HERBALISM = 8613, 2366 -- any rank's name is the same
 local GATHER_WINDOW = 4                -- seconds after the cast its loot window opens in
 local GATHER_KEEP = 10                 -- seconds that window's items wait for their loot lines
 local gather = { at = 0, items = {} }
@@ -205,7 +204,13 @@ local function OnSpellcast(unit, _, spellID)
 		return
 	end
 	local name = SpellName(spellID)
-	local kind = name and ((name == SpellName(SKINNING) and "skin") or (name == SpellName(HERBALISM) and "herb"))
+	local kind
+	for _, entry in ipairs(Data.gathering) do
+		if name and name == SpellName(entry.spell) then
+			kind = entry.key
+			break
+		end
+	end
 	if not kind then
 		return
 	end

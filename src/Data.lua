@@ -38,6 +38,26 @@ local Data = {
 }
 ns.Data = Data
 
+-- The gathering professions, in display order. `spell` is the cast the client
+-- reports (any rank has the same name), `unit` what one cast yields a count of.
+-- Everything that tracks gathering loops over this list, so a new profession is
+-- one more row here.
+Data.gathering = {
+	{ key = "skin", spell = 8613, label = "Skinning", unit = "skin" },
+	{ key = "herb", spell = 2366, label = "Herbalism", unit = "herb" },
+	{ key = "mine", spell = 2575, label = "Mining", unit = "node" },
+}
+
+-- The gathering entry for a key ("skin", "herb", "mine"), or nil.
+function Data.Gathering(key)
+	for _, entry in ipairs(Data.gathering) do
+		if entry.key == key then
+			return entry
+		end
+	end
+	return nil
+end
+
 -- The boss key for an encounter id and/or boss name, or nil.
 function Data.Boss(encounterID, name)
 	local npc = Data.encounters[encounterID]
