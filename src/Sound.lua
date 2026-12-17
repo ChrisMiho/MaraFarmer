@@ -78,11 +78,43 @@ function Sound.Play(kind)
 	end
 end
 
-local lastAt, lastRank = 0, 0
+-- Several drops from one corpse arrive together, in no useful order: in a real
+-- run a 40s pattern played its coin and the 2g rifle after it started its
+-- cha-ching on top, so the player heard the coin. So the first drop waits
+-- Sound.WAIT for the rest of its loot window, and only the best sound plays;
+-- after that, a sound no better than it is skipped for BURST seconds.
+Sound.WAIT = 0.3
+
+-- Adds a drop's sound to `state` (the caller keeps it). True when this is the
+-- first of a window, so the caller should Take after Sound.WAIT.
+function Sound.Queue(state, now, kind)
+	if state.playedAt and now - state.playedAt < BURST and RANK[kind] <= state.playedRank then
+		return false
+	end
+	if not state.pending or RANK[kind] > RANK[state.pending] then
+		state.pending = kind
+	end
+	if state.waiting then
+		return false
+	end
+	state.waiting = true
+	return true
+end
+
+-- The best sound waiting, or nil; it counts as played at `now`.
+function Sound.Take(state, now)
+	local kind = state.pending
+	state.pending, state.waiting = nil, nil
+	if kind then
+		state.playedAt, state.playedRank = now, RANK[kind]
+	end
+	return kind
+end
+
+local queue = {}
 
 -- A drop worth `value` copper. A cha-ching or an epic also gets a chat line
--- (`note` says where the price came from). Several drops from one corpse
--- arrive together: only the best is heard.
+-- (`note` says where the price came from).
 function Sound.Drop(quality, value, link, note)
 	local kind = Sound.Pick(quality, value, ns.db.sounds)
 	if not kind then
@@ -92,12 +124,14 @@ function Sound.Drop(quality, value, link, note)
 		ns.Print((kind == "epic" and "Epic drop: " or "Drop: ") .. tostring(link) .. " " .. ns.Money(value)
 			.. (note or ""))
 	end
-	local now = GetTime()
-	if now - lastAt < BURST and RANK[kind] <= lastRank then
-		return
+	if Sound.Queue(queue, GetTime(), kind) then
+		ns.After(Sound.WAIT, function()
+			local best = Sound.Take(queue, GetTime())
+			if best then
+				Sound.Play(best)
+			end
+		end)
 	end
-	lastAt, lastRank = now, RANK[kind]
-	Sound.Play(kind)
 end
 
 local wasLeader
