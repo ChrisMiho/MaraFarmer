@@ -23,7 +23,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   most valuable items and how each was priced, the quality of everything looted, and cash
   in hand), Runs (each run's splits, gold and deaths, the fastest marked) and Records
   (your all-time bests). Share to chat puts a summary in the chat box for you to send;
-  Start new session ends this one. Escape closes it.
+  Start new session ends this one, and its chat line gives the session's gold and gold
+  per hour at the same best-of figures. Escape closes it.
 - Each item is shown at one figure: the better of its vendor price and its auction price
   (Auctionator) after the 5% auction house cut. Soulbound and quest items always count at
   their vendor price, and tooltips show the vendor price alone. Drops that beat the
@@ -48,5 +49,6 @@ Versions follow [Semantic Versioning](https://semver.org/).
   plays them.
 - Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
   greys now button (`/mf junk`). Off by default; only greys looted there are touched.
+  A destroyed grey comes off your gold at the value it was counted at.
 - Settings window (the cog on the panel, or `/mf config`): sounds and their gold
   cut-offs, which bosses make a full clear, theme and motion, and the panel options.
