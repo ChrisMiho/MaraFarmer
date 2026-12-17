@@ -19,9 +19,8 @@ number yet.
 | Gold | Looted coin plus the vendor price of every item you looted; real vendor sales are kept alongside |
 | Gold per hour | Over the whole session, and counting only time inside the instance |
 | Extra mobs | Non-boss corpses you looted (the hydras that came along with Rotgrip) |
-| Breakdown | Bosses, Mobs, your professions and raw gold: vendor and auction value, share, average per run and per hour |
-| Auction value | With Auctionator installed, drops you can sell are also valued at their auction price |
-| Skins and herbs | How many you gathered, by name |
+| Breakdown | Bosses, Mobs, your professions (Skinning, Herbalism, Mining) and raw gold: share, average per run and per hour. Each item counts at the better of vendor and auction (after the 5% cut); soulbound items at vendor |
+| Gathering | How many skins, herbs and ores you gathered, by name |
 | Also | Pulls, time in combat, deaths, and every blue-or-better or valuable drop |
 
 ## Commands
@@ -43,6 +42,8 @@ number yet.
 | `/mf pos` | Put the panel back where it started |
 | `/mf debug` | Print each tracked event as it happens |
 | `/mf wipe confirm` | Delete all saved runs |
+
+With click-through on, the panel ignores the mouse except its cog, which still opens settings; `/mf config` opens them too.
 
 ## Good to know
 
