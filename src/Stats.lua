@@ -95,7 +95,7 @@ function Stats.Rows(buckets, total, known)
 				key = key, label = Stats.LABELS[key],
 				vendor = bucket.vendor, market = bucket.market, count = bucket.count,
 				share = total > 0 and bucket.market / total or 0,
-					each = bucket.count > 0 and bucket.market / bucket.count or nil,
+				each = bucket.count > 0 and bucket.market / bucket.count or nil,
 			}
 		end
 	end
@@ -196,11 +196,14 @@ end
 --   bestClear / bestClearRun, avgClear, lastClear, avgDuration, avgCycle
 --   trashTotal, pulls, combat, deaths
 --   bosses[id] = { name, kills, sumAt, bestAt, fights, sumFight, bestFight }
---   avgMarket, marketInsidePerHour; loot[id] = { name, q, n, v, w, wt, b, k, times } over the runs,
+--   avgMarket; loot[id] = { name, q, n, v, w, wt, b, k, times } over the runs,
 --   lootByKind[profession key] = { [id] = true }; a loot entry with countOnly has no
 --   known price (gathered in a run saved before loot was kept)
 --   trash[npcID] = corpses looted, items[itemID] = { name, quality, count, value }
-function Stats.Compute(db, now, sessionID)
+-- opts.noLoot leaves loot and lootByKind empty: building them is the costly part,
+-- and the glance panel, which rebuilds often, never shows them.
+function Stats.Compute(db, now, sessionID, opts)
+	local withLoot = not (opts and opts.noLoot)
 	local s = {
 		runs = 0, clears = 0,
 		gold = 0, market = 0, destroyed = 0, splitRuns = 0,
@@ -318,7 +321,9 @@ function Stats.Compute(db, now, sessionID)
 			end
 			entry.count = entry.count + item.count
 		end
-		AddLoot(s.loot, lootNames, run)
+		if withLoot then
+			AddLoot(s.loot, lootNames, run)
+		end
 	end
 
 	-- The session being played keeps running until its next run starts: the
@@ -363,7 +368,6 @@ function Stats.Compute(db, now, sessionID)
 	end
 	if s.inside > 0 then
 		s.insidePerHour = s.gold / s.inside * 3600
-		s.marketInsidePerHour = s.market / s.inside * 3600
 	end
 	if s.killTime > 0 then
 		s.killPerHour = s.gold / s.killTime * 3600
@@ -397,15 +401,6 @@ function Stats.Sessions(db, now)
 		}
 	end
 	return list
-end
-
-function Stats.FindRun(db, runID)
-	for _, run in ipairs(Stats.Runs(db)) do
-		if run.id == runID then
-			return run
-		end
-	end
-	return nil
 end
 
 -- The fastest time to `bossID` in any run but `excludeRunID`.

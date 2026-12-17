@@ -366,7 +366,12 @@ local function DrawTile(tile, t, width)
 
 	local sub = t.sub or ""
 	tile.sub:ClearAllPoints()
-	if t.delta then
+	if t.delta and t.delta.flat then
+		tile.arrow:Hide()
+		sub = Code(theme.text) .. t.delta.pct .. " vs avg|r" .. (t.sub and ("   " .. t.sub) or "")
+		tile.sub:SetPoint("BOTTOMLEFT", 8, 6)
+		tile.sub:SetWidth(width - 16)
+	elseif t.delta then
 		local c = t.delta.up and theme.pos or theme.neg
 		tile.arrow:SetTexture(t.delta.up and ARROW_UP or ARROW_DOWN)
 		tile.arrow:SetVertexColor(c[1], c[2], c[3])
@@ -535,6 +540,17 @@ local function Chart(pane, y, runs)
 	return bottom + 12
 end
 
+-- A section title for the selected session: "<what>, all time", "<what> this
+-- session" for the one being played, else "<what>" alone (a past session).
+local function ForSession(db, what)
+	if selected == "all" then
+		return what .. ", all time"
+	elseif db.session and db.session.id == selected then
+		return what .. " this session"
+	end
+	return what
+end
+
 function Draw.overview(pane, db, now)
 	local v = View.Overview(db, now, selected, sessions and sessions.bestPerHour)
 	if v.empty then
@@ -545,7 +561,7 @@ function Draw.overview(pane, db, now)
 		y = Section(pane, y, "This run vs your best run")
 		y = Timeline(pane, y, v.vsBest)
 	end
-	y = Section(pane, y, selected == "all" and "Gold per run, all time" or "Gold per run this session")
+	y = Section(pane, y, ForSession(db, "Gold per run"))
 	return v, Chart(pane, y, v.chart.runs)
 end
 
@@ -744,8 +760,7 @@ function Draw.loot(pane, db, now)
 	if v.empty then
 		return v, 0
 	end
-	local y = Section(pane, 0, selected == "all" and "Most valuable items, all time"
-		or "Most valuable items this session")
+	local y = Section(pane, 0, ForSession(db, "Most valuable items"))
 	y = Head(pane, y, LOOT_COLUMNS)
 	for i = 1, math.min(#v.items, LOOT_ROWS) do
 		local e = v.items[i]
@@ -854,10 +869,17 @@ function Draw.runs(pane, db, now)
 		cells[1]:SetText(r.number)
 		Fill(row.mark, theme.accent2)
 		row.mark:SetShown(r.open)
+		-- The badge follows the number; where it would run into Started (a long
+		-- run number), the number itself turns gold instead (its tooltip says why).
+		local badgeAt = columns[1][1] + cells[1]:GetStringWidth() + 5
 		row.badge:ClearAllPoints()
-		row.badge:SetPoint("LEFT", row, "LEFT", 12 + cells[1]:GetStringWidth() + 5, 0)
+		row.badge:SetPoint("LEFT", row, "LEFT", badgeAt, 0)
 		row.badge:SetText(r.best and "FASTEST" or "")
 		Ink(row.badge, theme.money.gold)
+		if r.best and badgeAt + row.badge:GetStringWidth() > columns[2][1] - 2 then
+			row.badge:SetText("")
+			Ink(cells[1], theme.money.gold)
+		end
 		cells[2]:SetText(r.started)
 		Ink(cells[2], theme.muted)
 		cells[3]:SetText(r.time)

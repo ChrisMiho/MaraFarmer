@@ -426,10 +426,13 @@ function Tracker.NewSession()
 		ns.Print("No session is running. One starts with your next run.")
 		return
 	end
-	local s = ns.Stats.Compute(db, ns.Now(), db.session.id)
+	local s = ns.Stats.Compute(db, ns.Now(), db.session.id, { noLoot = true })
 	Run.EndSession(db, ns.Now())
-	ns.Print(string.format("Session ended: %s in %s, %s, %s an hour. Your next run starts a new one.",
-		ns.Count(s.runs, "run"), ns.Duration(s.elapsed), ns.Money(s.gold), s.perHour and ns.Money(s.perHour) or "-"))
+	-- Best of vendor and auction, as the screens show it; "est" when auction prices raised it.
+	local est = s.market > s.gold and " est" or ""
+	ns.Print(string.format("Session ended: %s in %s, %s%s, %s%s an hour. Your next run starts a new one.",
+		ns.Count(s.runs, "run"), ns.Duration(s.elapsed), ns.Money(s.market), est,
+		s.marketPerHour and ns.Money(s.marketPerHour) or "-", s.marketPerHour and est or ""))
 	-- Still inside: the rest of this instance is the new session's first run.
 	Tracker.CheckZone()
 end

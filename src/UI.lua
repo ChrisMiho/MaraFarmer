@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- The glance panel: four lines, about 250 px wide, that stay on screen while farming.
---   1. crest, "MARAUDON - RUN n", the run timer (a tick once cleared) and three icon buttons;
+--   1. crest, "RUN n" (the crest is the brand), the run timer (a tick once cleared) and three icon buttons;
 --   2. the session's gold per hour, large, and its change against the all-time rate;
 --   3. this run's gold ("est" when auction prices raised it) and the last split;
 --   4. a bar of this run's gold by source, with a legend; hovering it lists each source.
@@ -11,8 +11,9 @@ local _, ns = ...
 -- honours "reduce motion".
 --
 -- View.Panel runs the stats twice, so the panel is rebuilt when the tracker reports a
--- change, and every 15 s (the panel alone) for the drifting rate; the once-a-second
--- tick only rewrites the timer.
+-- change (a burst of loot is gathered into one rebuild, COALESCE s after the first;
+-- the chips and toasts answer at once), and every 15 s (the panel alone) for the
+-- drifting rate; the once-a-second tick only rewrites the timer.
 
 local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
 
@@ -26,6 +27,7 @@ local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with onl
 local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
+local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
 local SHIMMER_EVERY = 30
 local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
@@ -45,6 +47,7 @@ local last = {}                    -- what was last drawn: rate, run, runID, spl
 local chipState = {}               -- Anim.Merge's state
 local chips, nextChip = {}, 1
 local toastToken = 0
+local pending                      -- a coalesced rebuild is waiting
 
 --------------------------------------------------------------------------
 -- Small builders
@@ -287,6 +290,7 @@ local function BuildHeader()
 	box:SetSize(16, 16)
 	box:SetPoint("LEFT", w.header, "LEFT", 6, 0)
 	pcall(box.SetClipsChildren, box, true)
+	w.box = box
 	w.crest = box:CreateTexture(nil, "ARTWORK")
 	w.crest:SetAllPoints()
 	w.crestRound = box:CreateTexture(nil, "ARTWORK")
@@ -321,7 +325,15 @@ local function BuildHeader()
 
 	w.title = Text(frame, 11)
 	w.title:SetPoint("LEFT", box, "RIGHT", 6, 0)
-	w.title:SetPoint("RIGHT", w.tick, "LEFT", -4, 0)
+	w.title:SetPoint("RIGHT", w.timer, "LEFT", -4, 0)
+end
+
+-- The title runs up to the tick when it shows, else up to the timer.
+local function SetTick(shown)
+	w.tick:SetShown(shown)
+	w.title:ClearAllPoints()
+	w.title:SetPoint("LEFT", w.box, "RIGHT", 6, 0)
+	w.title:SetPoint("RIGHT", shown and w.tick or w.timer, "LEFT", -4, 0)
 end
 
 local function BuildRate(body)
@@ -602,16 +614,20 @@ end
 
 local function Draw(p)
 	if p.empty then
-		w.title:SetText("MaraFarmer - waiting for a run")
+		w.title:SetText("Waiting for a run")
 		w.timer:SetText("")
-		w.tick:Hide()
+		SetTick(false)
 		w.body:Hide()
 		frame:SetHeight(HEADER + 4)
 		return
 	end
 	w.body:Show()
 	CountUp(w.rate, "rate", p.perHourValue)
-	if p.delta then
+	if p.delta and p.delta.flat then
+		w.delta:SetText(p.delta.pct .. " vs avg")
+		Ink(w.delta, theme.text)
+		w.arrow:Hide()
+	elseif p.delta then
 		local c = p.delta.up and theme.pos or theme.neg
 		w.delta:SetText(p.delta.pct .. " vs avg")
 		Ink(w.delta, c)
@@ -624,9 +640,9 @@ local function Draw(p)
 	end
 
 	if not p.runID then
-		w.title:SetText("MARAFARMER - SESSION")
+		w.title:SetText("SESSION")
 		w.timer:SetText("")
-		w.tick:Hide()
+		SetTick(false)
 		w.run:Hide()
 		w.bar:Hide()
 		DrawBar({})
@@ -643,7 +659,7 @@ local function Draw(p)
 	w.title:SetText(p.title)
 	w.timer:SetText(p.timer)
 	Ink(w.timer, p.cleared and theme.pos or theme.text)
-	w.tick:SetShown(p.cleared)
+	SetTick(p.cleared)
 	CountUp(w.runGold, "run", p.runValue)
 	w.est:SetShown(p.est)
 	DrawSplit(p)
@@ -851,13 +867,27 @@ local function Build()
 	Place()
 end
 
-function UI.Refresh()
-	ns.Window.Refresh()
+-- Rebuilds the panel's model and draws it now.
+local function Redraw()
 	if not frame or not frame:IsShown() then
 		return
 	end
 	model = View.Panel(ns.db, ns.Now())
 	Draw(model)
+end
+
+-- On every tracked change: the window and the panel each gather a burst of
+-- them into one rebuild. Nothing while the panel is hidden.
+function UI.Refresh()
+	ns.Window.Refresh()
+	if pending or not frame or not frame:IsShown() then
+		return
+	end
+	pending = true
+	ns.After(COALESCE, function()
+		pending = false
+		Redraw()
+	end)
 end
 
 -- Repaints the panel and the window in the chosen theme, each fading in over 0.3 s.
@@ -867,7 +897,8 @@ function UI.ApplyTheme()
 		return
 	end
 	Paint()
-	UI.Refresh()
+	ns.Window.Refresh()
+	Redraw()
 	if frame:IsShown() then
 		Anim.FadeIn(frame, 0.3, 0)
 	end
@@ -880,7 +911,8 @@ function UI.Show()
 	ns.db.hud.shown = true
 	frame:Show()
 	ApplyMouse()
-	UI.Refresh()
+	ns.Window.Refresh()
+	Redraw()
 end
 
 function UI.Hide()

@@ -10,8 +10,9 @@ local _, ns = ...
 --     in every theme, and the drawing code could not colour them inside a string.
 --     The digits take the font string's colour, so a theme colour still applies.
 --   * Anything whose colour depends on meaning comes as a flag beside the text,
---     for the drawing code to colour from the Theme: `up` (rate rose), `ahead`
---     (split faster than the best), `est` (auction prices raised the figure),
+--     for the drawing code to colour from the Theme: `up` (rate rose), `flat`
+--     (it rounds to no change: no arrow, plain text colour), `ahead` (split
+--     faster than the best), `est` (auction prices raised the figure),
 --     `best` / `open` (badges), `q` (item quality), `colourKey` (a Theme.bar key).
 --   * Where drawing needs the number (bar widths, heights), it sits beside the
 --     text as `value` (copper), `share` (0..1 of the total) or `height` (0..1).
@@ -81,13 +82,20 @@ local function Route(db)
 	return list
 end
 
--- A rate against a baseline: { pct = "+6%", up }, or nil without both.
-local function Delta(rate, base)
-	if not rate or not base or base <= 0 then
+-- The session's rate (stats `s`) against all time (`all`): { pct = "+6%", up },
+-- or { pct = "0%", flat = true } when it rounds to no change. Direction comes
+-- from the rounded figure, so "-0.4%" never shows as a fall. nil without both
+-- rates, or when all time is only this session (nothing else to compare with).
+local function Delta(s, all)
+	local rate, base = s.marketPerHour, all.marketPerHour
+	if not rate or not base or base <= 0 or s.runs >= all.runs then
 		return nil
 	end
 	local ratio = rate / base - 1
-	return { pct = ns.Pct(ratio), up = ratio >= 0 }
+	if math.floor(math.abs(ratio) * 100 + 0.5) == 0 then
+		return { pct = "0%", flat = true }
+	end
+	return { pct = ns.Pct(ratio), up = ratio > 0 }
 end
 
 local function FastestClear(runs, exclude)
@@ -139,11 +147,6 @@ function View.SessionInfo(db, now)
 	return { list = list, bestPerHour = best }
 end
 
--- The dropdown alone.
-function View.SessionList(db, now)
-	return View.SessionInfo(db, now).list
-end
-
 -- The window's header line: session length and run count.
 function View.Header(db, now, sessionID)
 	local s = Stats.Compute(db, now, Scope(sessionID))
@@ -191,11 +194,12 @@ function View.Panel(db, now)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
 	end
-	local s = Stats.Compute(db, now, View.DefaultSession(db))
-	local all = Stats.Compute(db, now)
+	local lean = { noLoot = true }
+	local s = Stats.Compute(db, now, View.DefaultSession(db), lean)
+	local all = Stats.Compute(db, now, nil, lean)
 	local p = {
 		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
-		delta = Delta(s.marketPerHour, all.marketPerHour),
+		delta = Delta(s, all),
 	}
 	local run = db.open
 	if not run then
@@ -207,7 +211,7 @@ function View.Panel(db, now)
 			number = i
 		end
 	end
-	p.runID, p.title = run.id, "MARAUDON - RUN " .. number
+	p.runID, p.title = run.id, "RUN " .. number
 	p.timer, p.cleared = ns.Duration(Run.Time(run, now)), run.clearAt ~= nil
 	p.runGold, p.runValue, p.est = Money(Run.Market(run)), Run.Market(run), Run.Market(run) > Run.Gold(run)
 	p.vendorOnly = Money(Run.Gold(run))
@@ -263,7 +267,7 @@ function View.Overview(db, now, sessionID, bestPerHour)
 		tiles = {
 			{
 				key = "perHour", label = "Gold / hour", value = PerHour(s.marketPerHour), hero = true,
-				delta = sessionID ~= "all" and Delta(s.marketPerHour, all.marketPerHour) or nil,
+				delta = sessionID ~= "all" and Delta(s, all) or nil,
 				sub = bestPerHour and ("best " .. PerHour(bestPerHour)) or nil,
 			},
 			{
