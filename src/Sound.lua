@@ -89,11 +89,13 @@ Sound.WAIT = 0.3
 -- first of a window, so the caller should Take after Sound.WAIT.
 function Sound.Queue(state, now, kind)
 	if state.playedAt and now - state.playedAt < BURST and RANK[kind] <= state.playedRank then
+		ns.Debug("sound", kind, "skipped: no better than the one just played")
 		return false
 	end
 	if not state.pending or RANK[kind] > RANK[state.pending] then
 		state.pending = kind
 	end
+	ns.Debug("sound", kind, "queued, best so far", state.pending)
 	if state.waiting then
 		return false
 	end
