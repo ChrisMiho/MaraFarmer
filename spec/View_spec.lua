@@ -1,0 +1,193 @@
+describe("View", function()
+	local ns, Run, View, db
+	local GIZLOCK, ROTGRIP, PRINCESS = 13601, 13596, 12201
+	local route = { [GIZLOCK] = true, [ROTGRIP] = true, [PRINCESS] = true }
+	local T = 1000000
+
+	before_each(function()
+		ns = LoadModel()
+		Run, View = ns.Run, ns.View
+		db = { runs = {} }
+	end)
+
+	-- One full run: `clearAt` seconds to the last boss, out 30 seconds later.
+	local function clear(startAt, clearAt, coin)
+		Run.Enter(db, startAt, "Me", false)
+		Run.BossStart(db, startAt + 20, GIZLOCK)
+		Run.BossKill(db, startAt + 50, GIZLOCK, "Tinkerer Gizlock", route)
+		Run.BossKill(db, startAt + 100, ROTGRIP, "Rotgrip", route)
+		Run.BossKill(db, startAt + clearAt, PRINCESS, "Princess Theradras", route)
+		Run.Money(db, startAt + clearAt, coin, false)
+		Run.Loot(db, startAt + clearAt, { id = 20, name = "Blue Sword", quality = 3, count = 1, value = 10000 })
+		Run.Corpses(db, startAt + clearAt, { { guid = "g" .. startAt, npc = 13323 } }, ns.Data.bosses)
+		Run.Leave(db, startAt + clearAt + 30)
+	end
+
+	it("is an empty state with no runs", function()
+		db = { runs = {} }
+		assert.is_true(View.Panel(db, T).empty)
+		assert.equal("all", View.DefaultSession(db, T))
+		assert.has_no.errors(function()
+			View.Overview(db, T, "all"); View.Sources(db, T, "all", {}); View.Loot(db, T, "all")
+			View.Runs(db, T, "all"); View.Records(db, T); View.Header(db, T, "all")
+		end)
+		assert.is_true(View.Overview(db, T, "all").empty)
+		assert.equal("all", View.SessionList(db, T)[1].id)
+	end)
+
+	it("shows the open run's split against the previous best", function()
+		clear(T, 240, 0)
+		Run.Enter(db, T + 600, "Me", false)
+		Run.BossKill(db, T + 640, GIZLOCK, "Tinkerer Gizlock", route)
+		local p = View.Panel(db, T + 650)
+		assert.equal("Gizlock", p.split.name)
+		assert.equal("0:40", p.split.at)
+		assert.equal("-0:10", p.split.delta)
+		assert.is_true(p.split.ahead)
+		assert.equal(db.open.id, p.runID)
+		assert.is_false(p.cleared)
+	end)
+
+	it("shows the next route boss's best before any kill", function()
+		clear(T, 240, 0)
+		Run.Enter(db, T + 600, "Me", false)
+		local p = View.Panel(db, T + 610)
+		assert.equal("Gizlock", p.split.name)
+		assert.equal("0:50", p.split.at)
+		assert.is_nil(p.split.delta)
+		assert.equal("0:10", p.timer)
+	end)
+
+	it("puts the run's gold in the bar, adding up to the run", function()
+		clear(T, 240, 5000)
+		local p, sum = View.Panel(db, T + 250), 0
+		for _, seg in ipairs(p.bar) do
+			sum = sum + seg.value
+			assert.is_string(seg.colourKey)
+		end
+		assert.equal(ns.Run.Market(db.open), sum)
+		assert.is_true(p.cleared)
+		assert.equal("4:00", p.timer)
+	end)
+
+	it("marks the run's gold as an estimate when auction prices raise it", function()
+		Run.Enter(db, T, "Me", false)
+		assert.is_false(View.Panel(db, T + 10).est)
+		Run.Loot(db, T + 10, { id = 5, name = "Ore", quality = 1, count = 2, value = 100, ah = 1000, kind = "mine" })
+		local p = View.Panel(db, T + 20)
+		assert.is_true(p.est)
+		assert.equal(ns.Gold(1900, { colour = true }), p.runGold)
+		assert.equal(ns.Gold(200, { colour = true }), p.vendorOnly)
+	end)
+
+	it("compares the session's rate with all time", function()
+		clear(T, 240, 5000)
+		clear(T + 270 + Run.SESSION_GAP + 100, 200, 50000)
+		local p = View.Panel(db, T + 270 + Run.SESSION_GAP + 400)
+		assert.is_table(p.delta)
+		assert.is_true(p.delta.up)
+		assert.equal("+", p.delta.pct:sub(1, 1))
+	end)
+
+	it("shows only the session line outside the instance with no open run", function()
+		clear(T, 240, 5000)
+		Run.Finish(db, T + 300)
+		local p = View.Panel(db, T + 400)
+		assert.is_nil(p.runID)
+		assert.is_nil(p.empty)
+		assert.is_string(p.perHour)
+		assert.is_nil(p.bar)
+	end)
+
+	it("lists sessions newest first, then all time", function()
+		clear(T, 240, 5000)
+		clear(T + 270 + Run.SESSION_GAP + 100, 200, 7000)
+		local list = View.SessionList(db, T + 270 + Run.SESSION_GAP + 400)
+		assert.equal(3, #list)
+		assert.is_true(list[1].id > list[2].id)
+		assert.equal("all", list[3].id)
+		assert.equal(list[1].id, View.DefaultSession(db, T + 270 + Run.SESSION_GAP + 400))
+	end)
+
+	it("lists the sources with a total that adds up", function()
+		Run.Enter(db, T, "Me", false)
+		Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
+		Run.Gathered(db, T + 60, "skin")
+		Run.Loot(db, T + 60, { id = 7, name = "Thick Leather", quality = 1, count = 3, value = 50, kind = "skin" })
+		Run.Corpses(db, T + 70, { { guid = "a", npc = 11783 }, { guid = "b", npc = 999999 } }, ns.Data.bosses)
+		Run.Money(db, T + 70, 1000, false)
+		local v = View.Sources(db, T + 100, View.DefaultSession(db, T + 100), {})
+		local byKey = {}
+		for _, row in ipairs(v.rows) do byKey[row.key] = row end
+		assert.equal("Tinkerer Gizlock", byKey.boss.expand[1].name)
+		assert.equal("1", byKey.boss.expand[1].kills)
+		local names = {}
+		for _, m in ipairs(byKey.mob.expand) do names[m.name] = m.count end
+		assert.equal("1", names["Theradrim Shardling"])
+		assert.equal("1", names["Mob #999999"])
+		assert.equal("Thick Leather", byKey.skin.expand[1].name)
+		assert.equal("3", byKey.skin.expand[1].n)
+		assert.equal("per skin", byKey.skin.eachLabel)
+		assert.is_nil(byKey.herb)
+		assert.equal(ns.Gold(ns.Run.Market(db.open), { colour = true }), v.total.gold)
+	end)
+
+	it("says how each item was priced", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 1, name = "Ore", quality = 1, count = 1, value = 100, ah = 1000 })
+		Run.Loot(db, T + 2, { id = 2, name = "Ring", quality = 3, count = 1, value = 5000, ah = 90000, bind = 1 })
+		Run.Loot(db, T + 3, { id = 3, name = "Rag", quality = 0, count = 2, value = 20 })
+		local v = View.Loot(db, T + 10, View.DefaultSession(db, T + 10))
+		local by = {}
+		for _, item in ipairs(v.items) do by[item.name] = item end
+		assert.equal("auction", by.Ore.priced)
+		assert.equal("vendor (soulbound)", by.Ring.priced)
+		assert.equal("vendor", by.Rag.priced)
+		assert.equal("Ring", v.items[1].name)
+		assert.equal(3, v.items[1].q)
+		local counts = {}
+		for _, q in ipairs(v.quality) do counts[q.q] = q.count end
+		assert.equal(2, counts[0])
+	end)
+
+	it("lists the session's runs with a split per route boss", function()
+		clear(T, 240, 5000)
+		clear(T + 600, 200, 7000)
+		local v = View.Runs(db, T + 900, View.DefaultSession(db, T + 900))
+		assert.equal(3, #v.columns)
+		assert.equal(2, #v.rows)
+		assert.equal("0:50", v.rows[1].splits[1])
+		assert.is_true(v.rows[2].best)
+		assert.is_true(v.rows[2].open)
+		assert.is_false(v.rows[1].open)
+	end)
+
+	it("fills the overview tiles and the run chart", function()
+		clear(T, 240, 5000)
+		clear(T + 600, 200, 70000)
+		local v = View.Overview(db, T + 900, View.DefaultSession(db, T + 900))
+		assert.is_nil(v.empty)
+		assert.is_true(#v.tiles >= 7)
+		assert.equal(2, #v.chart.runs)
+		assert.is_true(v.chart.runs[2].best)
+		assert.is_true(v.chart.runs[2].open)
+		assert.equal(1, v.chart.runs[2].height)
+		assert.is_table(v.vsBest)
+	end)
+
+	it("shows records, with a placeholder until a session qualifies", function()
+		clear(T, 240, 5000)
+		local v = View.Records(db, T + 300)
+		assert.is_nil(v.empty)
+		assert.equal("-", v.rows[1].value)
+		assert.equal("4:00", v.rows[2].value)
+	end)
+
+	it("keeps the share line to one chat message", function()
+		clear(T, 240, 5000)
+		local line = View.ShareLine(db, T + 300, View.DefaultSession(db, T + 300))
+		assert.is_true(#line <= 255)
+		assert.is_nil(line:find("|c", 1, true))
+		assert.truthy(line:find("best clear 4:00", 1, true))
+	end)
+end)

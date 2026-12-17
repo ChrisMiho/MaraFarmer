@@ -48,6 +48,19 @@ Data.gathering = {
 	{ key = "mine", spell = 2575, label = "Mining", unit = "node" },
 }
 
+-- Names for the Maraudon trash a corpse can be looted from, by npc id, for the
+-- Sources tab. Only ids known for certain; any other id shows as "Mob #<id>".
+-- The client hides names in the instance, so these cannot be read from the game.
+Data.mobs = {
+	[11783] = "Theradrim Shardling",
+	[11784] = "Theradrim Guardian",
+	[12206] = "Primordial Behemoth",
+	[12207] = "Thessala Hydra",
+	[13141] = "Deeprot Stomper",
+	[13142] = "Deeprot Tangler",
+	[13323] = "Subterranean Diemetradon",
+}
+
 -- The gathering entry for a key ("skin", "herb", "mine"), or nil.
 function Data.Gathering(key)
 	for _, entry in ipairs(Data.gathering) do

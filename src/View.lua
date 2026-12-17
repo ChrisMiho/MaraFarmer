@@ -1,0 +1,482 @@
+local _, ns = ...
+
+-- What the glance panel and each tab of the window show, worked out ahead of
+-- drawing, so src/UI.lua and src/Window.lua only place text and textures. No game
+-- calls (spec/View_spec.lua).
+--
+-- Conventions for every table returned here:
+--   * Text fields are ready to show: plain ASCII with no colour codes, except
+--     money (ns.Gold with colour): its g / s / c letters are coloured, the same
+--     in every theme, and the drawing code could not colour them inside a string.
+--     The digits take the font string's colour, so a theme colour still applies.
+--   * Anything whose colour depends on meaning comes as a flag beside the text,
+--     for the drawing code to colour from the Theme: `up` (rate rose), `ahead`
+--     (split faster than the best), `est` (auction prices raised the figure),
+--     `best` / `open` (badges), `q` (item quality), `colourKey` (a Theme.bar key).
+--   * Where drawing needs the number (bar widths, heights), it sits beside the
+--     text as `value` (copper), `share` (0..1 of the total) or `height` (0..1).
+--   * "-" stands for a figure there is nothing to work out from.
+--   * A tab with no runs to show has `empty = true`; View.EMPTY is its text.
+
+local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
+
+local View = {}
+ns.View = View
+
+View.EMPTY = "No runs yet: walk into Maraudon to start"
+View.FOOTER = "Values: best of vendor / auction"
+View.PRICES = "Prices from Auctionator"
+
+-- WoW has `date`; the tests run under plain Lua, which has os.date.
+local Date = date or os.date
+
+local COLOUR = { colour = true }
+
+-- Boss names short enough for the panel's split line.
+local SHORT = {
+	[12236] = "Vyletongue", [12237] = "Meshlok", [12225] = "Celebras",
+	[13601] = "Gizlock", [12201] = "Theradras",
+}
+
+local EACH = { boss = "per kill", mob = "per corpse", coin = "per pickup" }
+local QUALITY = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact", "Heirloom" }
+
+local function Money(copper)
+	return ns.Gold(copper, COLOUR)
+end
+
+-- A share as an unsigned whole percent, "42%".
+local function Percent(share)
+	return math.floor(share * 100 + 0.5) .. "%"
+end
+
+local function PerHour(rate)
+	return (rate and Money(rate) or "-") .. " / hr"
+end
+
+local function Rate(copper, seconds)
+	return seconds > 0 and copper / seconds * 3600 or nil
+end
+
+local function Short(id, name)
+	return SHORT[id] or Data.bosses[id] or name or ("Boss #" .. tostring(id))
+end
+
+-- nil for all runs, else the session id.
+local function Scope(sessionID)
+	if sessionID == "all" then
+		return nil
+	end
+	return sessionID
+end
+
+-- The route bosses in the order a clear meets them.
+local function Route(db)
+	local route, list = db.route or Data.defaultRoute, {}
+	for _, id in ipairs(Data.order) do
+		if route[id] then
+			list[#list + 1] = id
+		end
+	end
+	return list
+end
+
+-- A rate against a baseline: { pct = "+6%", up }, or nil without both.
+local function Delta(rate, base)
+	if not rate or not base or base <= 0 then
+		return nil
+	end
+	local ratio = rate / base - 1
+	return { pct = ns.Pct(ratio), up = ratio >= 0 }
+end
+
+local function FastestClear(runs, exclude)
+	local best
+	for _, run in ipairs(runs) do
+		if run ~= exclude and run.clearAt and (not best or run.clearAt < best.clearAt) then
+			best = run
+		end
+	end
+	return best
+end
+
+-- The session the window opens on and the panel counts: the one being played,
+-- else the latest, else "all".
+function View.DefaultSession(db)
+	local latest
+	for _, run in ipairs(Stats.Runs(db)) do
+		if db.session and run.session == db.session.id then
+			return run.session
+		end
+		if not latest or run.session > latest then
+			latest = run.session
+		end
+	end
+	return latest or "all"
+end
+
+-- The dropdown: { { id, label } }, newest session first, then all time.
+function View.SessionList(db, now)
+	local list = {}
+	for _, session in ipairs(Stats.Sessions(db, now)) do
+		list[#list + 1] = {
+			id = session.id,
+			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(session.stats.runs, "run")
+				.. (session.live and " (now)" or ""),
+		}
+	end
+	list[#list + 1] = { id = "all", label = "All time" }
+	return list
+end
+
+-- The window's header line: session length and run count.
+function View.Header(db, now, sessionID)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	return { length = ns.Duration(s.elapsed), runs = ns.Count(s.runs, "run"), empty = s.runs == 0 or nil }
+end
+
+-- The panel's split: the last kill against the best before this run, or,
+-- before any kill, the first route boss's best time.
+local function PanelSplit(db, run)
+	local last = run.kills[#run.kills]
+	if last then
+		local split = { name = Short(last.id, last.name), at = ns.Duration(last.at) }
+		local best = Stats.BestAt(db, last.id, run.id)
+		if best then
+			split.delta, split.ahead = ns.Signed(last.at - best), last.at < best
+		end
+		return split
+	end
+	local id = Route(db)[1]
+	if id then
+		return { name = Short(id), at = ns.Duration(Stats.BestAt(db, id, run.id)), best = true }
+	end
+	return nil
+end
+
+-- The run's gold by source, adding up to Run.Market(run).
+local function Bar(run)
+	local buckets, total, bar = Stats.RunBuckets(run), Run.Market(run), {}
+	for _, key in ipairs(Stats.BUCKETS) do
+		local value = buckets[key].market
+		if value > 0 then
+			bar[#bar + 1] = {
+				key = key, label = Stats.LABELS[key], colourKey = key,
+				value = value, gold = Money(value), share = value / total, pct = Percent(value / total),
+			}
+		end
+	end
+	return bar
+end
+
+-- The glance panel. { empty = true } with no runs; outside a run only perHour
+-- and delta. split.best marks a best time shown before any kill.
+function View.Panel(db, now)
+	if #Stats.Runs(db) == 0 then
+		return { empty = true }
+	end
+	local s = Stats.Compute(db, now, View.DefaultSession(db))
+	local all = Stats.Compute(db, now)
+	local p = { perHour = PerHour(s.marketPerHour), delta = Delta(s.marketPerHour, all.marketPerHour) }
+	local run = db.open
+	if not run then
+		return p
+	end
+	local number = 0
+	for i, mine in ipairs(Stats.Runs(db, run.session)) do
+		if mine == run then
+			number = i
+		end
+	end
+	p.runID, p.title = run.id, "MARAUDON - RUN " .. number
+	p.timer, p.cleared = ns.Duration(Run.Time(run, now)), run.clearAt ~= nil
+	p.runGold, p.est = Money(Run.Market(run)), Run.Market(run) > Run.Gold(run)
+	p.vendorOnly = Money(Run.Gold(run))
+	p.split = PanelSplit(db, run)
+	p.bar = Bar(run)
+	return p
+end
+
+local function GatherText(s)
+	local parts, total = {}, 0
+	for _, entry in ipairs(Data.gathering) do
+		local n = s.casts[entry.key] or 0
+		if n > 0 then
+			total = total + n
+			parts[#parts + 1] = ns.Count(n, entry.unit)
+		end
+	end
+	return tostring(total), #parts > 0 and table.concat(parts, ", ") or nil
+end
+
+-- This run against the fastest clear before it, split at each route boss.
+local function VsBest(db, run)
+	local best = FastestClear(Stats.Runs(db), run)
+	local rows = {}
+	for _, id in ipairs(Route(db)) do
+		local mine, theirs = Run.Killed(run, id), best and Run.Killed(best, id)
+		local row = { name = Short(id), this = ns.Duration(mine and mine.at), best = ns.Duration(theirs and theirs.at) }
+		if mine and theirs then
+			row.delta, row.ahead = ns.Signed(mine.at - theirs.at), mine.at < theirs.at
+		end
+		rows[#rows + 1] = row
+	end
+	return { thisLabel = "This run", bestLabel = "Best run", rows = rows }
+end
+
+-- Overview: tiles (key, label, value, sub, delta, est, hero), vsBest and the
+-- gold-per-run chart (runs = { label, value, gold, height, best, open }).
+function View.Overview(db, now, sessionID)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	if s.runs == 0 then
+		return { empty = true }
+	end
+	local runs = Stats.Runs(db, Scope(sessionID))
+	local all, rec = Stats.Compute(db, now), Stats.Records(db, now)
+	local gathered, gatheredSub = GatherText(s)
+	local v = {
+		tiles = {
+			{
+				key = "perHour", label = "Gold / hour", value = PerHour(s.marketPerHour), hero = true,
+				delta = sessionID ~= "all" and Delta(s.marketPerHour, all.marketPerHour) or nil,
+				sub = rec.bestSession and ("best " .. PerHour(rec.bestSession.perHour)) or nil,
+			},
+			{
+				key = "gold", label = "Gold", value = Money(s.market), sub = Money(s.gold) .. " at vendor",
+				est = s.market > s.gold,
+			},
+			{ key = "perRun", label = "Per run", value = Money(s.avgMarket) },
+			{
+				key = "clear", label = "Average clear", value = ns.Duration(s.avgClear),
+				sub = s.bestClear and ("best " .. ns.Duration(s.bestClear)) or nil,
+			},
+			{ key = "cycle", label = "Average cycle", value = ns.Duration(s.avgCycle) },
+			{
+				key = "inside", label = "In the dungeon", sub = ns.Duration(s.inside),
+				value = s.elapsed > 0 and Percent(s.inside / s.elapsed) or "-",
+			},
+			{ key = "gathered", label = "Gathered", value = gathered, sub = gatheredSub },
+		},
+		vsBest = VsBest(db, runs[#runs]),
+		chart = { runs = {} },
+	}
+	local max, richest = 0, nil
+	for i, run in ipairs(runs) do
+		if Run.Market(run) > max then
+			max, richest = Run.Market(run), i
+		end
+	end
+	for i, run in ipairs(runs) do
+		local value = Run.Market(run)
+		v.chart.runs[i] = {
+			label = "#" .. i, value = value, gold = Money(value), height = max > 0 and value / max or 0,
+			best = i == richest, open = run == db.open,
+		}
+	end
+	return v
+end
+
+local function ByValue(a, b)
+	if a.value ~= b.value then
+		return a.value > b.value
+	end
+	return a.name < b.name
+end
+
+-- What a Sources row opens to: bosses, mobs or one profession's materials.
+local function Expand(s, key)
+	local list = {}
+	if key == "boss" then
+		local seen = {}
+		local function Add(id)
+			local b = s.bosses[id]
+			if b and not seen[id] then
+				seen[id] = true
+				list[#list + 1] = {
+					name = b.name or Short(id), kills = tostring(b.kills), bestFight = ns.Duration(b.bestFight),
+					avgFight = b.fights > 0 and ns.Duration(b.sumFight / b.fights) or "-",
+				}
+			end
+		end
+		for _, id in ipairs(Data.order) do
+			Add(id)
+		end
+		for id in pairs(s.bosses) do
+			Add(id)
+		end
+	elseif key == "mob" then
+		for npc, count in pairs(s.trash) do
+			list[#list + 1] = { name = Data.mobs[npc] or ("Mob #" .. tostring(npc)), count = tostring(count), value = count }
+		end
+		table.sort(list, ByValue)
+	elseif Data.Gathering(key) then
+		local named = {}
+		for id in pairs(s.lootByKind[key] or {}) do
+			local e = s.loot[id]
+			named[e.name] = true
+			list[#list + 1] = { name = e.name, q = e.q, n = tostring(e.n), gold = Money(e.wt), value = e.wt }
+		end
+		-- Runs saved before loot was kept only counted what was gathered.
+		for name, count in pairs(s.gather[key] or {}) do
+			if not named[name] then
+				list[#list + 1] = { name = name, n = tostring(count), gold = "-", value = 0 }
+			end
+		end
+		table.sort(list, ByValue)
+	else
+		return nil
+	end
+	return list
+end
+
+-- Sources: rows = { key, label, colourKey, share, pct, gold, vendor, perRun, perHour,
+-- count, each, eachLabel, expand }, then total. `known` is the professions the
+-- character has used (db.profs[char]); others show only when they hold something.
+function View.Sources(db, now, sessionID, known)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	local v = { rows = {}, empty = s.runs == 0 or nil }
+	for _, row in ipairs(Stats.Rows(s.buckets, s.market, known)) do
+		local gathering = Data.Gathering(row.key)
+		v.rows[#v.rows + 1] = {
+			key = row.key, label = row.label, colourKey = row.key,
+			share = row.share, pct = Percent(row.share),
+			gold = Money(row.market), vendor = Money(row.vendor),
+			perRun = Money(s.runs > 0 and row.market / s.runs or nil), perHour = Money(Rate(row.market, s.elapsed)),
+			count = tostring(row.count), each = Money(row.each),
+			eachLabel = gathering and ("per " .. gathering.unit) or EACH[row.key],
+			expand = Expand(s, row.key),
+		}
+	end
+	v.total = {
+		label = "Total", share = 1, pct = "100%", gold = Money(s.market), vendor = Money(s.gold),
+		perRun = Money(s.avgMarket), perHour = Money(s.marketPerHour),
+	}
+	return v
+end
+
+local function Priced(entry)
+	if entry.b == 1 or entry.b == 4 then
+		return "vendor (soulbound)"
+	elseif (entry.w or 0) > (entry.v or 0) then
+		return "auction"
+	end
+	return "vendor"
+end
+
+-- Loot: items (most valuable first: id, name, q, n, each, total, value, priced),
+-- quality = { q, label, count, n, share } and cash (vendored, spent, destroyed,
+-- destroyedValue).
+function View.Loot(db, now, sessionID)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	local v = { items = {}, quality = {}, empty = s.runs == 0 or nil }
+	for id, e in pairs(s.loot) do
+		v.items[#v.items + 1] = {
+			id = id, name = e.name, q = e.q or 1, n = tostring(e.n), each = Money(e.w), total = Money(e.wt),
+			value = e.wt, priced = Priced(e),
+		}
+	end
+	table.sort(v.items, ByValue)
+	local count = 0
+	for _, n in pairs(s.quality) do
+		count = count + n
+	end
+	for q = 0, #QUALITY do
+		local n = s.quality[q]
+		if n and n > 0 then
+			v.quality[#v.quality + 1] = { q = q, label = QUALITY[q], count = n, n = tostring(n), share = n / count }
+		end
+	end
+	local destroyedValue = 0
+	for _, run in ipairs(Stats.Runs(db, Scope(sessionID))) do
+		destroyedValue = destroyedValue + (run.destroyedValue or 0)
+	end
+	v.cash = {
+		vendored = Money(s.vendored), spent = Money(s.spent),
+		destroyed = tostring(s.destroyed), destroyedValue = Money(destroyedValue),
+	}
+	return v
+end
+
+-- Runs: columns (route boss names) and rows = { id, number, char, started, time,
+-- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open }.
+function View.Runs(db, now, sessionID)
+	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db)
+	local v = { columns = {}, rows = {}, empty = #runs == 0 or nil }
+	for i, id in ipairs(route) do
+		v.columns[i] = Short(id)
+	end
+	local fastest = FastestClear(runs)
+	local stamp = sessionID == "all" and "%b %d %H:%M" or "%H:%M"
+	for i, run in ipairs(runs) do
+		local splits = {}
+		for j, id in ipairs(route) do
+			local kill = Run.Killed(run, id)
+			splits[j] = ns.Duration(kill and kill.at)
+		end
+		v.rows[i] = {
+			id = run.id, number = "#" .. i, char = run.char, started = Date(stamp, run.startAt),
+			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
+			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
+			best = run == fastest, open = run == db.open,
+		}
+	end
+	return v
+end
+
+-- Records (all time): rows = { key, label, value, sub, q }, fights per route boss
+-- = { name, value, sub }.
+function View.Records(db, now)
+	if #Stats.Runs(db) == 0 then
+		return { empty = true, rows = {}, fights = {} }
+	end
+	local r = Stats.Records(db, now)
+	local b, clear, rich, drop, skins = r.bestSession, r.fastestClear, r.richestRun, r.bestDrop, r.mostSkins
+	local life = r.lifetime
+	local v = {
+		rows = {
+			{
+				key = "bestSession", label = "Best session", value = b and PerHour(b.perHour) or "-",
+				sub = b and ((b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed))
+					or "Needs 30 minutes and 3 runs",
+			},
+			{
+				key = "fastestClear", label = "Fastest clear", value = ns.Duration(clear and clear.time),
+				sub = clear and clear.char,
+			},
+			{ key = "richestRun", label = "Richest run", value = Money(rich and rich.gold), sub = rich and rich.char },
+			{
+				key = "bestDrop", label = "Best drop", value = drop and drop.name or "-", q = drop and drop.q,
+				sub = drop and (Money(drop.w) .. ", dropped " .. ns.Count(drop.times or 0, "time")),
+			},
+			{ key = "mostSkins", label = "Most skins in a run", value = skins and tostring(skins.count) or "-",
+				sub = skins and skins.char },
+			{
+				key = "lifetime", label = "Lifetime", value = Money(life.gold),
+				sub = ns.Count(life.runs, "run") .. ", " .. string.format("%.1f", life.elapsed / 3600) .. " hours",
+			},
+		},
+		fights = {},
+	}
+	for _, id in ipairs(Route(db)) do
+		local f = r.fastestFight[id]
+		v.fights[#v.fights + 1] = { name = Short(id), value = ns.Duration(f and f.fight), sub = f and f.char }
+	end
+	return v
+end
+
+-- One chat line (at most 255 characters) for the share button.
+function View.ShareLine(db, now, sessionID)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	local parts = {
+		"MaraFarmer: " .. (s.marketPerHour and ns.Gold(s.marketPerHour) or "-") .. "/hr over " .. ns.Duration(s.elapsed),
+		ns.Count(s.runs, "run"),
+	}
+	if s.bestClear then
+		parts[#parts + 1] = "best clear " .. ns.Duration(s.bestClear)
+	end
+	local line = table.concat(parts, ", ")
+	if s.market > s.gold then
+		line = line .. " (est. AH prices)"
+	end
+	return line:sub(1, 255)
+end

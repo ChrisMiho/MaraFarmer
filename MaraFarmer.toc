@@ -14,6 +14,8 @@ src\Data.lua
 src\Run.lua
 src\Source.lua
 src\Stats.lua
+src\Theme.lua
+src\View.lua
 src\Sound.lua
 src\Tracker.lua
 src\Junk.lua
