@@ -49,6 +49,13 @@ function Sound.Pick(quality, value, cfg)
 	return nil
 end
 
+-- Whether a drop gets a sound at all: only loot from a boss corpse. Mob loot,
+-- chests and gathered materials (`kind` set) stay silent; the player asked
+-- for this, as farming mobs and nodes made the sounds constant.
+function Sound.Heard(source, kind)
+	return source == "boss" and kind == nil
+end
+
 -- Plays a kind of sound whatever the setting says; returns nothing. Notes in
 -- the saved log whether the client accepted it.
 local function Emit(kind)

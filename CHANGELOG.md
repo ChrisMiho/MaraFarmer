@@ -44,8 +44,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
   per hour, not the run time.
 - Each boss's fight is timed on its own, so pulling Rotgrip into Gizlock times both.
 - Sounds: a soft ping when party lead lands on you outside the instance (time to
-  reset), a coin dropping for a drop worth 1s or more, a cash-register cha-ching for
-  2g or more, and a choir for an epic. `/mf sound` turns them off, `/mf sound test`
+  reset), and for boss loot only: a coin dropping for a drop worth 1s or more, a
+  cash-register cha-ching for 2g or more, and a choir for an epic. Mob loot, chests
+  and gathered materials stay silent. `/mf sound` turns them off, `/mf sound test`
   plays them.
 - Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
   greys now button (`/mf junk`). Off by default; only greys looted there are touched.

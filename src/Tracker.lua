@@ -301,7 +301,9 @@ local function RecordItem(link, count, retried, source, gathering)
 	ns.Debug("loot", item.name, "x" .. count, ns.Coins(item.value * count), "ah", tostring(item.ah),
 		"class", tostring(classID), tostring(subclassID), "bind", tostring(bindType), tostring(item.kind), "from", source)
 	local note = worth > item.value and " at auction" or nil
-	ns.Sound.Drop(quality, worth * count, link, note)
+	if ns.Sound.Heard(item.source, item.kind) then
+		ns.Sound.Drop(quality, worth * count, link, note)
+	end
 	if item.quality == 0 then
 		ns.Junk.Note(item.id)
 		ns.Junk.Auto()
