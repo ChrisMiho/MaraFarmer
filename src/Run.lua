@@ -316,10 +316,18 @@ local function Bucket(run, source)
 	return bucket
 end
 
--- What one of an item is worth: its auction price when it has one that beats
--- the vendor, else the vendor price.
+-- The auction house keeps 5% of a sale, so a listing is worth 95% of its price.
+Run.AH_CUT = 0.95
+
+-- What one of an item is worth: its auction price after the cut when that beats
+-- the vendor, else the vendor price. Bind on pickup (1) and quest (4) items
+-- cannot be listed, so they are only ever worth the vendor price.
 function Run.Worth(item)
-	return math.max(item.value or 0, item.ah or 0)
+	local vendor = item.value or 0
+	if item.bind == 1 or item.bind == 4 then
+		return vendor
+	end
+	return math.max(vendor, math.floor((item.ah or 0) * Run.AH_CUT))
 end
 
 -- item = { id, name, quality, count, value, ah, kind, source }: value is the

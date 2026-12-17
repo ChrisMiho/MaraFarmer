@@ -279,6 +279,7 @@ local function RecordItem(link, count, retried, source, gathering)
 		count = count,
 		value = type(price) == "number" and price or 0,
 		ah = Tracker.AuctionPrice(link, bindType),
+		bind = bindType,
 		kind = gathering or nil,
 		source = source,
 	}

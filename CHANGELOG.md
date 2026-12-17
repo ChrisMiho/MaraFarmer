@@ -26,6 +26,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - With Auctionator installed, a drop you can sell is valued at its auction price when
   that beats the vendor, so a valuable green or recipe gets the cha-ching too. Vendor
   gold and auction-price gold are shown side by side.
+- Auction prices are valued after the 5% auction house cut, and soulbound or quest items
+  always count at their vendor price.
 - Skins and herbs are tallied by name, per run and in `/mf loot`.
 - Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
   greys now button (`/mf junk`). Off by default; only greys looted there are touched.
