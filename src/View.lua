@@ -115,18 +115,33 @@ function View.DefaultSession(db)
 	return latest or "all"
 end
 
--- The dropdown: { { id, label } }, newest session first, then all time.
-function View.SessionList(db, now)
-	local list = {}
+-- One pass over every session (Stats.Sessions, the costly part) for what the
+-- window keeps between refreshes: list, the dropdown ({ { id, label } }, newest
+-- session first, then all time), and bestPerHour, the best gold per hour of a
+-- session long enough to count as a record (Stats.Records' rule), or nil.
+function View.SessionInfo(db, now)
+	local list, best = {}, nil
 	for _, session in ipairs(Stats.Sessions(db, now)) do
+		local s = session.stats
 		list[#list + 1] = {
 			id = session.id,
-			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(session.stats.runs, "run")
+			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(s.runs, "run")
 				.. (session.live and " (now)" or ""),
 		}
+		if s.elapsed >= Stats.RECORD_MIN_TIME and s.runs >= Stats.RECORD_MIN_RUNS then
+			local perHour = s.market / s.elapsed * 3600
+			if not best or perHour > best then
+				best = perHour
+			end
+		end
 	end
 	list[#list + 1] = { id = "all", label = "All time" }
-	return list
+	return { list = list, bestPerHour = best }
+end
+
+-- The dropdown alone.
+function View.SessionList(db, now)
+	return View.SessionInfo(db, now).list
 end
 
 -- The window's header line: session length and run count.
@@ -234,20 +249,22 @@ end
 
 -- Overview: tiles (key, label, value, sub, delta, est, hero), vsBest and the
 -- gold-per-run chart (runs = { label, value, gold, height, best, open }).
-function View.Overview(db, now, sessionID)
+-- bestPerHour (View.SessionInfo's, copper) fills the hero tile's "best"; it is
+-- passed in so a refresh need not go through every session.
+function View.Overview(db, now, sessionID, bestPerHour)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	if s.runs == 0 then
 		return { empty = true }
 	end
 	local runs = Stats.Runs(db, Scope(sessionID))
-	local all, rec = Stats.Compute(db, now), Stats.Records(db, now)
+	local all = Stats.Compute(db, now)
 	local gathered, gatheredSub = GatherText(s)
 	local v = {
 		tiles = {
 			{
 				key = "perHour", label = "Gold / hour", value = PerHour(s.marketPerHour), hero = true,
 				delta = sessionID ~= "all" and Delta(s.marketPerHour, all.marketPerHour) or nil,
-				sub = rec.bestSession and ("best " .. PerHour(rec.bestSession.perHour)) or nil,
+				sub = bestPerHour and ("best " .. PerHour(bestPerHour)) or nil,
 			},
 			{
 				key = "gold", label = "Gold", value = Money(s.market), sub = Money(s.gold) .. " at vendor",

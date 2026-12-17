@@ -11,8 +11,10 @@ local _, ns = ...
 -- src/UI.lua (UI.Kit), so the panel and the window look alike.
 --
 -- Cost: nothing is worked out while the window is hidden, and only the tab in front
--- is, so Records (every session and run) runs only while its tab is open. Each tab
--- is a scroll frame whose rows come from pools that every draw reuses.
+-- is, so Records (every session and run) runs only while its tab is open. The
+-- session list is cached (see Sessions), and refreshes from the tracker, which
+-- come with every item and coin looted, are gathered into one draw per 0.5 s.
+-- Each tab is a scroll frame whose rows come from pools that every draw reuses.
 --
 -- The session picked is kept in memory only: each opening starts on
 -- View.DefaultSession. The tab last opened is saved (db.hud.tab).
@@ -37,6 +39,7 @@ local SHARE_W = 60                                  -- the Sources share bar
 local CELL_H = 50                                   -- a Records cell
 local LOOT_ROWS = 15
 local WHEEL, FADE, THEME_FADE = 40, 0.25, 0.3
+local COALESCE = 0.5 -- seconds a burst of tracker refreshes is gathered into one draw
 local ARROW_UP, ARROW_DOWN = "Interface\\Buttons\\Arrow-Up-Up", "Interface\\Buttons\\Arrow-Down-Up"
 local MASK_ROUND = "neutral" -- the theme whose crest is a round-masked icon
 local WHITE = { 1, 1, 1 }
@@ -59,6 +62,11 @@ local current          -- the tab in front
 local selected         -- the session shown: an id or "all"
 local expanded = {}    -- Sources rows opened, by source key
 local Draw = {}        -- each tab's draw, by key: Draw[key](pane, db, now) -> model, height
+-- View.SessionInfo goes through every session, so it is kept until a session
+-- starts or ends or a run is added (Sessions), not worked out on every refresh.
+local sessions, sessionsKey
+local pending          -- a coalesced refresh is waiting
+local Redraw           -- draws at once; defined with Window.Refresh
 
 --------------------------------------------------------------------------
 -- Small helpers
@@ -528,7 +536,7 @@ local function Chart(pane, y, runs)
 end
 
 function Draw.overview(pane, db, now)
-	local v = View.Overview(db, now, selected)
+	local v = View.Overview(db, now, selected, sessions and sessions.bestPerHour)
 	if v.empty then
 		return v, 0
 	end
@@ -574,7 +582,7 @@ local function ToggleSource(row)
 	local r = row.data
 	if r and r.expand then
 		expanded[r.key] = not expanded[r.key] or nil
-		Window.Refresh()
+		Redraw()
 	end
 end
 
@@ -609,7 +617,9 @@ local function SourceRow(pane, y, r)
 	cells[7]:SetText(r.each)
 	Ink(cells[7], theme.muted)
 	row.tip, row.data = SourceTip, r
-	row:SetScript("OnClick", ToggleSource)
+	row:SetScript("OnClick", function(self)
+		ns.Protect(ToggleSource, self)
+	end)
 	return row
 end
 
@@ -772,7 +782,8 @@ function Draw.loot(pane, db, now)
 	local cash = {
 		{ "Sold to vendors", v.cash.vendored, theme.text },
 		{ "Repairs and purchases", v.cash.spent, theme.neg },
-		{ "Junk destroyed", v.cash.destroyed .. " items, " .. v.cash.destroyedValue, theme.muted },
+		{ "Junk destroyed", ns.Count(tonumber(v.cash.destroyed) or 0, "item") .. ", " .. v.cash.destroyedValue,
+			theme.muted },
 	}
 	for _, line in ipairs(cash) do
 		local row = Row(pane, "cash", y, ROW, CASH_COLUMNS)
@@ -964,9 +975,19 @@ local function DrawPane(db, now)
 	w.empty:SetShown(model.empty and true or false)
 end
 
+-- The cached View.SessionInfo, worked out again when forced or when the session,
+-- the number of runs or the open run has changed (each changes the list's labels).
+local function Sessions(db, now, force)
+	local key = tostring(db.session and db.session.id) .. ":" .. #db.runs .. ":" .. tostring(db.open and db.open.id)
+	if force or not sessions or key ~= sessionsKey then
+		sessions, sessionsKey = View.SessionInfo(db, now), key
+	end
+	return sessions
+end
+
 -- The session to show, checked against the list (a wipe can remove it), and its label.
 local function SessionLabel(db, now)
-	local list = View.SessionList(db, now)
+	local list = Sessions(db, now).list
 	for _, entry in ipairs(list) do
 		if entry.id == selected then
 			return entry.label
@@ -987,13 +1008,26 @@ local function DrawHeader(db, now)
 	w.info:SetText(h.empty and "" or (h.length .. " played, " .. h.runs))
 end
 
-function Window.Refresh()
+Redraw = function()
 	if not frame or not frame:IsShown() then
 		return
 	end
 	local db, now = ns.db, ns.Now()
 	DrawHeader(db, now)
 	DrawPane(db, now)
+end
+
+-- From UI.Refresh, on every tracked change: a burst of them is drawn once,
+-- COALESCE seconds after the first. Nothing while the window is hidden.
+function Window.Refresh()
+	if pending or not frame or not frame:IsShown() then
+		return
+	end
+	pending = true
+	ns.After(COALESCE, function()
+		pending = false
+		Redraw()
+	end)
 end
 
 -- Brings a tab to the front, fading it in when it changes.
@@ -1007,7 +1041,7 @@ function Window.Select(key)
 	local pane = Pane(key)
 	pane.scroll:Show()
 	DrawTabs()
-	Window.Refresh()
+	Redraw()
 	if changed then
 		Anim.FadeIn(pane.scroll, FADE, 4)
 	end
@@ -1015,14 +1049,15 @@ end
 
 local function Choose(id)
 	selected = id
-	Window.Refresh()
+	Sessions(ns.db, ns.Now(), true)
+	Redraw()
 	Anim.FadeIn(Pane(current).scroll, FADE, 4)
 end
 
 -- The session menu. MenuUtil is the client's menu (social_diary uses it on this
 -- client); without it, a click steps to the next session in the list.
 local function OpenSessions(owner)
-	local list = View.SessionList(ns.db, ns.Now())
+	local list = Sessions(ns.db, ns.Now(), true).list
 	if MenuUtil and MenuUtil.CreateContextMenu then
 		MenuUtil.CreateContextMenu(owner, function(_, root)
 			root:CreateTitle("Show")
@@ -1201,7 +1236,9 @@ end
 local function NewSession()
 	ns.Tracker.NewSession()
 	selected = View.DefaultSession(ns.db)
+	Sessions(ns.db, ns.Now(), true)
 	ns.UI.Refresh()
+	Redraw()
 end
 
 local function BuildFooter()
@@ -1281,6 +1318,7 @@ function Window.Toggle()
 		return
 	end
 	selected = View.DefaultSession(ns.db)
+	Sessions(ns.db, ns.Now(), true)
 	Paint()
 	frame:Show()
 	current = nil
@@ -1293,7 +1331,7 @@ function Window.ApplyTheme()
 		return
 	end
 	Paint()
-	Window.Refresh()
+	Redraw()
 	if frame:IsShown() then
 		Anim.FadeIn(frame, THEME_FADE, 0)
 	end

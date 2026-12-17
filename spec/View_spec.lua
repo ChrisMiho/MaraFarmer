@@ -195,6 +195,30 @@ describe("View", function()
 		assert.is_table(v.vsBest)
 	end)
 
+	it("finds the best qualifying session rate with the session list, as Records does", function()
+		clear(T, 240, 5000)
+		clear(T + 900, 240, 7000)
+		clear(T + 1800, 240, 9000)
+		local now = T + 2200
+		local info = View.SessionInfo(db, now)
+		assert.same(View.SessionList(db, now), info.list)
+		assert.is_number(info.bestPerHour)
+		assert.equal(ns.Stats.Records(db, now).bestSession.perHour, info.bestPerHour)
+	end)
+
+	it("has no best session rate until a session qualifies", function()
+		clear(T, 240, 5000)
+		assert.is_nil(View.SessionInfo(db, T + 300).bestPerHour)
+	end)
+
+	it("shows the best rate on the overview only when it is passed in", function()
+		clear(T, 240, 5000)
+		local id = View.DefaultSession(db, T + 300)
+		assert.is_nil(View.Overview(db, T + 300, id).tiles[1].sub)
+		assert.equal("best " .. ns.Gold(50000, { colour = true }) .. " / hr",
+			View.Overview(db, T + 300, id, 50000).tiles[1].sub)
+	end)
+
 	it("gives the split timeline each kill's time in seconds", function()
 		clear(T, 240, 5000)
 		clear(T + 600, 200, 7000)
