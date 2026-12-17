@@ -124,7 +124,7 @@ function Junk.Sweep(clicked)
 			if not now or now.itemID ~= item.itemID then
 				gone = gone + 1
 				names[#names + 1] = tostring(item.link) .. (item.count > 1 and ("x" .. item.count) or "")
-				Run.Destroyed(ns.db, ns.Now(), item.count, item.value, item.value)
+				Run.Destroyed(ns.db, ns.Now(), item.count, item.value, item.value, item.itemID)
 			end
 		end
 		ns.Debug("junk sweep", clicked and "(click)" or "(auto)", "tried", #tried, "destroyed", gone)

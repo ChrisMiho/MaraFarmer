@@ -307,6 +307,32 @@ describe("Run", function()
 		Run.Enter(db, T + 500 + Run.SESSION_GAP + 1, "Me", false)
 		assert.equal(2, db.session.id)
 	end)
+
+	it("keeps a count of every item, and the counts add up to the run", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 100, ah = 1000,
+			kind = "skin" })
+		Run.Loot(db, T + 2, { id = 4304, name = "Thick Leather", quality = 1, count = 2, value = 100, ah = 1000,
+			kind = "skin" })
+		Run.Loot(db, T + 3, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
+		local run, vendor, worth = db.open, 0, 0
+		assert.same({ name = "Thick Leather", q = 1, n = 5, v = 100, w = 950, k = "skin" }, run.loot[4304])
+		for _, e in pairs(run.loot) do vendor, worth = vendor + e.n * e.v, worth + e.n * e.w end
+		assert.equal(run.itemValue, vendor)
+		assert.equal(run.marketValue, worth)
+	end)
+	it("takes destroyed junk off the item counts", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 3, value = 7, source = "mob" })
+		Run.Destroyed(db, T + 2, 2, 7, 7, 9)
+		assert.equal(1, db.open.loot[9].n)
+		assert.equal(7, db.open.itemValue)
+	end)
+	it("destroys without an item id, as older callers do", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
+		assert.has_no.errors(function() Run.Destroyed(db, T + 2, 1, 7, 7) end)
+	end)
 end)
 
 describe("Run.Worth", function()
