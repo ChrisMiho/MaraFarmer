@@ -109,7 +109,7 @@ local function PrintStats(sessionOnly)
 	local known = db.open and db.profs[db.open.char]
 	local hours = s.elapsed / 3600
 	print("  Where it came from - vendor / auction value, share, a run, an hour:")
-	for _, row in ipairs(Stats.Rows(s.buckets, s.gold, known)) do
+	for _, row in ipairs(Stats.Rows(s.buckets, s.market, known)) do
 		local count = (row.key ~= "coin" and row.key ~= "other") and (" (" .. row.count .. ")") or ""
 		print(string.format("    %s%s: %s / %s, %d%%, %s a run, %s an hour", row.label, count,
 			ns.Money(row.vendor), ns.Money(row.market), row.share * 100 + 0.5,

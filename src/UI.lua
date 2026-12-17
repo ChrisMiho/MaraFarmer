@@ -224,7 +224,7 @@ function UI.Lines(db, now)
 		local known = db.profs and db.profs[run.char]
 		local gold = Run.Gold(run)
 		add("This run", GREY .. "vendor|r", GREY .. "auction|r", GREY .. "share|r")
-		for _, row in ipairs(Stats.Rows(Stats.RunBuckets(run), gold, known)) do
+		for _, row in ipairs(Stats.Rows(Stats.RunBuckets(run), Run.Market(run), known)) do
 			local label = GREY .. "  " .. row.label .. "|r"
 			if row.key ~= "coin" and row.key ~= "other" then
 				label = label .. GREY .. " (" .. row.count .. ")|r"
@@ -249,7 +249,7 @@ function UI.Lines(db, now)
 		-- Per bucket: the average a run, and what it adds to the hourly rate
 		-- at vendor and at auction prices.
 		add("", GREY .. "a run|r", GREY .. "an hour|r", GREY .. "auction|r")
-		for _, row in ipairs(Stats.Rows(session.buckets, session.gold, known)) do
+		for _, row in ipairs(Stats.Rows(session.buckets, session.market, known)) do
 			add(GREY .. "  " .. row.label .. "|r", ns.Money(row.vendor / session.runs),
 				hours > 0 and ns.Money(row.vendor / hours) or "-",
 				hours > 0 and ns.Money(row.market / hours) or "-")
