@@ -61,8 +61,16 @@ function ns.Duration(seconds)
 	return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
 end
 
+-- The usual gold / silver / copper colours, the same in every theme. The one
+-- place they are set: src/Theme.lua takes them from here for its money colours.
+ns.COIN_HEX = { gold = "FFD100", silver = "C7C7CF", copper = "EDA55F" }
+
 local PLAIN = { g = "%s", s = "%s", c = "%s" }
-local COLOURED = { g = "|cffffd100%s|r", s = "|cffc7c7cf%s|r", c = "|cffeda55f%s|r" }
+local COLOURED = {
+	g = "|cff" .. ns.COIN_HEX.gold:lower() .. "%s|r",
+	s = "|cff" .. ns.COIN_HEX.silver:lower() .. "%s|r",
+	c = "|cff" .. ns.COIN_HEX.copper:lower() .. "%s|r",
+}
 
 local function Coins(copper, wrap)
 	if type(copper) ~= "number" then
@@ -92,7 +100,7 @@ function ns.Money(copper)
 end
 
 -- Money as the panel shows it: 100g+ gold only, 1g+ gold and silver, else silver and copper.
--- opts.compact: one decimal from 10g up. opts.colour: wrap only the g / s / c letters.
+-- opts.colour: wrap only the g / s / c letters.
 function ns.Gold(copper, opts)
 	if type(copper) ~= "number" then
 		return "-"
@@ -104,8 +112,6 @@ function ns.Gold(copper, opts)
 	local silver = math.floor(copper % 10000 / 100)
 	if gold >= 100 then
 		return sign .. gold .. wrap.g:format("g")
-	elseif gold >= 10 and opts and opts.compact then
-		return sign .. string.format("%.1f", copper / 10000) .. wrap.g:format("g")
 	elseif gold > 0 then
 		return sign .. gold .. wrap.g:format("g") .. " " .. string.format("%02d", silver) .. wrap.s:format("s")
 	elseif silver > 0 then

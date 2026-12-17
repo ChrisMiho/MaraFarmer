@@ -11,9 +11,6 @@ ns.Theme = Theme
 Theme.ORDER = { "neutral", "horde", "alliance" }
 Theme.LABELS = { neutral = "Maraudon Crystal", horde = "Horde", alliance = "Alliance" }
 
--- The same in every theme; only the g / s / c letters are coloured.
-Theme.MONEY = { gold = "FFD100", silver = "C7C7CF", copper = "EDA55F" }
-
 local HEX = {
 	neutral = {
 		bg = "0F0B14", panel = "1B1424", accent = "9B6BD6", accent2 = "5FD38D",
@@ -68,7 +65,8 @@ function Theme.Get(key)
 		t.bar[source] = Colour(value)
 	end
 	t.bar.other = t.muted
-	for coin, value in pairs(Theme.MONEY) do
+	-- The same in every theme (ns.COIN_HEX, src/Util.lua).
+	for coin, value in pairs(ns.COIN_HEX) do
 		t.money[coin] = Colour(value)
 	end
 	cache[key] = t
