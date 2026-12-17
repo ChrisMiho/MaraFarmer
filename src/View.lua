@@ -18,6 +18,10 @@ local _, ns = ...
 --     text as `value` (copper), `share` (0..1 of the total) or `height` (0..1).
 --   * "-" stands for a figure there is nothing to work out from.
 --   * A tab with no runs to show has `empty = true`; View.EMPTY is its text.
+--
+-- The tabs: Overview answers "where did the gold come from" (header, one row per
+-- source, top items); Runs holds the per-run table plus the kill-times timeline
+-- and the gold-per-run chart; Loot and Records are as named.
 
 local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 
@@ -220,18 +224,6 @@ function View.Panel(db, now)
 	return p
 end
 
-local function GatherText(s)
-	local parts, total = {}, 0
-	for _, entry in ipairs(Data.gathering) do
-		local n = s.casts[entry.key] or 0
-		if n > 0 then
-			total = total + n
-			parts[#parts + 1] = ns.Count(n, entry.unit)
-		end
-	end
-	return tostring(total), #parts > 0 and table.concat(parts, ", ") or nil
-end
-
 -- This run against the fastest clear before it, split at each route boss. Each
 -- row also has thisValue / bestValue, the kill times in seconds, for the timeline.
 local function VsBest(db, run)
@@ -248,61 +240,7 @@ local function VsBest(db, run)
 		end
 		rows[#rows + 1] = row
 	end
-	return { thisLabel = "This run", bestLabel = "Best run", rows = rows }
-end
-
--- Overview: tiles (key, label, value, sub, delta, est, hero), vsBest and the
--- gold-per-run chart (runs = { label, value, gold, height, best, open }).
--- bestPerHour (View.SessionInfo's, copper) fills the hero tile's "best"; it is
--- passed in so a refresh need not go through every session.
-function View.Overview(db, now, sessionID, bestPerHour)
-	local s = Stats.Compute(db, now, Scope(sessionID))
-	if s.runs == 0 then
-		return { empty = true }
-	end
-	local runs = Stats.Runs(db, Scope(sessionID))
-	local all = Stats.Compute(db, now)
-	local gathered, gatheredSub = GatherText(s)
-	local v = {
-		tiles = {
-			{
-				key = "perHour", label = "Gold / hour", value = PerHour(s.marketPerHour), hero = true,
-				delta = sessionID ~= "all" and Delta(s, all) or nil,
-				sub = bestPerHour and ("best " .. PerHour(bestPerHour)) or nil,
-			},
-			{
-				key = "gold", label = "Gold", value = Money(s.market), sub = Money(s.gold) .. " at vendor",
-				est = s.market > s.gold,
-			},
-			{ key = "perRun", label = "Per run", value = Money(s.avgMarket) },
-			{
-				key = "clear", label = "Average clear", value = ns.Duration(s.avgClear),
-				sub = s.bestClear and ("best " .. ns.Duration(s.bestClear)) or nil,
-			},
-			{ key = "cycle", label = "Average cycle", value = ns.Duration(s.avgCycle) },
-			{
-				key = "inside", label = "In the dungeon", sub = ns.Duration(s.inside),
-				value = s.elapsed > 0 and Percent(s.inside / s.elapsed) or "-",
-			},
-			{ key = "gathered", label = "Gathered", value = gathered, sub = gatheredSub },
-		},
-		vsBest = VsBest(db, runs[#runs]),
-		chart = { runs = {} },
-	}
-	local max, richest = 0, nil
-	for i, run in ipairs(runs) do
-		if Run.Market(run) > max then
-			max, richest = Run.Market(run), i
-		end
-	end
-	for i, run in ipairs(runs) do
-		local value = Run.Market(run)
-		v.chart.runs[i] = {
-			label = "#" .. i, value = value, gold = Money(value), height = max > 0 and value / max or 0,
-			best = i == richest, open = run == db.open,
-		}
-	end
-	return v
+	return { thisLabel = "This run", bestLabel = "Fastest clear", rows = rows }
 end
 
 local function ByValue(a, b)
@@ -352,15 +290,15 @@ local function Expand(s, key)
 	return list
 end
 
--- Sources: rows = { key, label, colourKey, share, pct, gold, vendor, perRun, perHour,
--- count, each, eachLabel, expand }, then total. `known` is the professions the
--- character has used (db.profs[char]); others show only when they hold something.
-function View.Sources(db, now, sessionID, known)
-	local s = Stats.Compute(db, now, Scope(sessionID))
-	local v = { rows = {}, empty = s.runs == 0 or nil }
+-- One row per source, then the total, shared by Overview and Sources. Rows =
+-- { key, label, colourKey, share, pct, gold, vendor, perRun, perHour, count, each,
+-- eachLabel, expand }. `known` is the professions the character has used
+-- (db.profs[char]); others show only when they hold something.
+local function SourceRows(s, known)
+	local rows = {}
 	for _, row in ipairs(Stats.Rows(s.buckets, s.market, known)) do
 		local gathering = Data.Gathering(row.key)
-		v.rows[#v.rows + 1] = {
+		rows[#rows + 1] = {
 			key = row.key, label = row.label, colourKey = row.key,
 			share = row.share, pct = Percent(row.share),
 			gold = Money(row.market), vendor = Money(row.vendor),
@@ -370,10 +308,55 @@ function View.Sources(db, now, sessionID, known)
 			expand = Expand(s, row.key),
 		}
 	end
-	v.total = {
+	local total = {
 		label = "Total", share = 1, pct = "100%", gold = Money(s.market), vendor = Money(s.gold),
 		perRun = Money(s.avgMarket), perHour = Money(s.marketPerHour),
 	}
+	return rows, total
+end
+
+-- The most valuable priced items (count-only entries have no price), at most `n`.
+local function TopItems(s, n)
+	local list = {}
+	for id, e in pairs(s.loot) do
+		if not e.countOnly then
+			list[#list + 1] = { id = id, name = e.name, q = e.q or 1, n = tostring(e.n), gold = Money(e.wt), value = e.wt }
+		end
+	end
+	table.sort(list, ByValue)
+	for i = #list, n + 1, -1 do
+		list[i] = nil
+	end
+	return list
+end
+
+-- Sources: rows and total (see SourceRows). Overview now carries these; kept for
+-- src/Window.lua's Sources tab until that is removed.
+function View.Sources(db, now, sessionID, known)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	local v = { empty = s.runs == 0 or nil }
+	v.rows, v.total = SourceRows(s, known)
+	return v
+end
+
+-- Overview, "where the gold came from": header = { perHour, delta, gold, est, runs,
+-- length }, sources and total (SourceRows), topItems (at most 3: id, name, q, n,
+-- gold, value). `known` as for Sources. bestPerHour (View.SessionInfo's) is
+-- accepted for the caller's sake; the overview no longer shows it.
+function View.Overview(db, now, sessionID, _, known)
+	local s = Stats.Compute(db, now, Scope(sessionID))
+	if s.runs == 0 then
+		return { empty = true }
+	end
+	local v = {
+		header = {
+			perHour = PerHour(s.marketPerHour), delta = Delta(s, Stats.Compute(db, now)),
+			gold = Money(s.market), est = s.market > s.gold,
+			runs = ns.Count(s.runs, "run"), length = ns.Duration(s.elapsed),
+		},
+		topItems = TopItems(s, 3),
+	}
+	v.sources, v.total = SourceRows(s, known)
 	return v
 end
 
@@ -422,11 +405,31 @@ function View.Loot(db, now, sessionID)
 	return v
 end
 
+-- Gold per run, one bar each: runs = { label, value, gold, height, best, open }.
+local function Chart(db, runs)
+	local chart, max, richest = { runs = {} }, 0, nil
+	for i, run in ipairs(runs) do
+		if Run.Market(run) > max then
+			max, richest = Run.Market(run), i
+		end
+	end
+	for i, run in ipairs(runs) do
+		local value = Run.Market(run)
+		chart.runs[i] = {
+			label = "#" .. i, value = value, gold = Money(value), height = max > 0 and value / max or 0,
+			best = i == richest, open = run == db.open,
+		}
+	end
+	return chart
+end
+
 -- Runs: columns (route boss names) and rows = { id, number, char, started, time,
--- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open }.
+-- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open },
+-- killTimes (the latest run against the fastest clear, see VsBest) and chart.
 function View.Runs(db, now, sessionID)
 	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db)
-	local v = { columns = {}, rows = {}, empty = #runs == 0 or nil }
+	local v = { columns = {}, rows = {}, chart = Chart(db, runs), empty = #runs == 0 or nil }
+	v.killTimes = #runs > 0 and VsBest(db, runs[#runs]) or nil
 	for i, id in ipairs(route) do
 		v.columns[i] = Short(id)
 	end

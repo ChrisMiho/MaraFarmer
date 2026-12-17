@@ -94,7 +94,7 @@ describe("View", function()
 		clear(T, 240, 5000)
 		clear(T + 400, 240, 7000)
 		assert.is_nil(View.Panel(db, T + 700).delta)
-		assert.is_nil(View.Overview(db, T + 700, View.DefaultSession(db)).tiles[1].delta)
+		assert.is_nil(View.Overview(db, T + 700, View.DefaultSession(db)).header.delta)
 	end)
 
 	it("shows a change that rounds to 0% as flat, with no direction", function()
@@ -207,17 +207,66 @@ describe("View", function()
 		assert.is_false(v.rows[1].open)
 	end)
 
-	it("fills the overview tiles and the run chart", function()
+	it("leads the overview with the sources, as the Stats rows have them", function()
+		Run.Enter(db, T, "Me", false)
+		Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
+		Run.Money(db, T + 70, 1000, false)
+		local session = View.DefaultSession(db, T + 100)
+		local v = View.Overview(db, T + 100, session)
+		local s = ns.Stats.Compute(db, T + 100, session)
+		local want = {}
+		for _, row in ipairs(ns.Stats.Rows(s.buckets, s.market, nil)) do want[#want + 1] = row.key end
+		local got = {}
+		for _, row in ipairs(v.sources) do got[#got + 1] = row.key end
+		assert.same(want, got)
+		for _, key in ipairs(got) do assert.is_not.equal("skin", key) end
+		assert.is_string(v.header.perHour)
+		assert.equal("1 run", v.header.runs)
+		assert.is_string(v.header.length)
+		assert.is_nil(v.vsBest)
+		assert.is_nil(v.chart)
+		assert.is_nil(v.tiles)
+		assert.equal(v.total.gold, v.header.gold)
+	end)
+
+	it("lists at most the top priced items on the overview, leaving out count-only ones", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 1, name = "Ore", quality = 1, count = 1, value = 100 })
+		Run.Loot(db, T + 2, { id = 2, name = "Ring", quality = 3, count = 1, value = 5000 })
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		local v = View.Overview(db, T + 10, View.DefaultSession(db, T + 10))
+		assert.equal(2, #v.topItems)
+		assert.equal("Ring", v.topItems[1].name)
+		assert.equal(3, v.topItems[1].q)
+		assert.equal("1", v.topItems[1].n)
+		for i = 3, 6 do
+			Run.Loot(db, T + 10 + i, { id = 10 + i, name = "Gem" .. i, quality = 2, count = 1, value = 200 * i })
+		end
+		v = View.Overview(db, T + 30, View.DefaultSession(db, T + 30))
+		assert.equal(3, #v.topItems)
+		assert.equal("Ring", v.topItems[1].name)
+	end)
+
+	it("builds the overview for all time", function()
 		clear(T, 240, 5000)
 		clear(T + 600, 200, 70000)
-		local v = View.Overview(db, T + 900, View.DefaultSession(db, T + 900))
+		local v = View.Overview(db, T + 900, "all")
 		assert.is_nil(v.empty)
-		assert.is_true(#v.tiles >= 7)
+		assert.is_true(#v.sources > 0)
+		assert.is_nil(v.header.delta)
+	end)
+
+	it("puts the kill times and the gold-per-run chart on Runs", function()
+		clear(T, 240, 5000)
+		clear(T + 600, 200, 70000)
+		local v = View.Runs(db, T + 900, View.DefaultSession(db, T + 900))
+		assert.is_table(v.killTimes.rows)
+		assert.equal("Fastest clear", v.killTimes.bestLabel)
+		assert.equal("This run", v.killTimes.thisLabel)
 		assert.equal(2, #v.chart.runs)
 		assert.is_true(v.chart.runs[2].best)
 		assert.is_true(v.chart.runs[2].open)
 		assert.equal(1, v.chart.runs[2].height)
-		assert.is_table(v.vsBest)
 	end)
 
 	it("finds the best qualifying session rate with the session list, as Records does", function()
@@ -236,18 +285,10 @@ describe("View", function()
 		assert.is_nil(View.SessionInfo(db, T + 300).bestPerHour)
 	end)
 
-	it("shows the best rate on the overview only when it is passed in", function()
-		clear(T, 240, 5000)
-		local id = View.DefaultSession(db, T + 300)
-		assert.is_nil(View.Overview(db, T + 300, id).tiles[1].sub)
-		assert.equal("best " .. ns.Gold(50000, { colour = true }) .. " / hr",
-			View.Overview(db, T + 300, id, 50000).tiles[1].sub)
-	end)
-
 	it("gives the split timeline each kill's time in seconds", function()
 		clear(T, 240, 5000)
 		clear(T + 600, 200, 7000)
-		local rows = View.Overview(db, T + 900, View.DefaultSession(db, T + 900)).vsBest.rows
+		local rows = View.Runs(db, T + 900, View.DefaultSession(db, T + 900)).killTimes.rows
 		assert.equal(3, #rows)
 		assert.equal(50, rows[1].thisValue)
 		assert.equal(50, rows[1].bestValue)
@@ -259,7 +300,7 @@ describe("View", function()
 	it("has no best times on the timeline before a first clear", function()
 		Run.Enter(db, T, "Me", false)
 		Run.BossKill(db, T + 50, GIZLOCK, "Tinkerer Gizlock", route)
-		local rows = View.Overview(db, T + 60, View.DefaultSession(db, T + 60)).vsBest.rows
+		local rows = View.Runs(db, T + 60, View.DefaultSession(db, T + 60)).killTimes.rows
 		assert.equal(50, rows[1].thisValue)
 		assert.is_nil(rows[1].bestValue)
 		assert.is_nil(rows[2].thisValue)
