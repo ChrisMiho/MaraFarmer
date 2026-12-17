@@ -129,26 +129,18 @@ end
 
 -- One pass over every session (Stats.Sessions, the costly part) for what the
 -- window keeps between refreshes: list, the dropdown ({ { id, label } }, newest
--- session first, then all time), and bestPerHour, the best gold per hour of a
--- session long enough to count as a record (Stats.Records' rule), or nil.
+-- session first, then all time).
 function View.SessionInfo(db, now)
-	local list, best = {}, nil
+	local list = {}
 	for _, session in ipairs(Stats.Sessions(db, now)) do
-		local s = session.stats
 		list[#list + 1] = {
 			id = session.id,
-			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(s.runs, "run")
+			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(session.stats.runs, "run")
 				.. (session.live and " (now)" or ""),
 		}
-		if s.elapsed >= Stats.RECORD_MIN_TIME and s.runs >= Stats.RECORD_MIN_RUNS then
-			local perHour = s.market / s.elapsed * 3600
-			if not best or perHour > best then
-				best = perHour
-			end
-		end
 	end
 	list[#list + 1] = { id = "all", label = "All time" }
-	return { list = list, bestPerHour = best }
+	return { list = list }
 end
 
 -- The window's header line: session length and run count.
@@ -250,7 +242,7 @@ local function ByValue(a, b)
 	return a.name < b.name
 end
 
--- What a Sources row opens to: bosses, mobs or one profession's materials.
+-- What a source row opens to: bosses, mobs or one profession's materials.
 local function Expand(s, key)
 	local list = {}
 	if key == "boss" then
@@ -273,7 +265,9 @@ local function Expand(s, key)
 		end
 	elseif key == "mob" then
 		for npc, count in pairs(s.trash) do
-			list[#list + 1] = { name = Data.mobs[npc] or ("Mob #" .. tostring(npc)), count = tostring(count), value = count }
+			list[#list + 1] = {
+				name = Data.mobs[npc] or ("Mob #" .. tostring(npc)), count = tostring(count), value = count,
+			}
 		end
 		table.sort(list, ByValue)
 	elseif Data.Gathering(key) then
@@ -290,7 +284,7 @@ local function Expand(s, key)
 	return list
 end
 
--- One row per source, then the total, shared by Overview and Sources. Rows =
+-- One row per source, then the total, for the Overview. Rows =
 -- { key, label, colourKey, share, pct, gold, vendor, perRun, perHour, count, each,
 -- eachLabel, expand }. `known` is the professions the character has used
 -- (db.profs[char]); others show only when they hold something.
@@ -320,7 +314,9 @@ local function TopItems(s, n)
 	local list = {}
 	for id, e in pairs(s.loot) do
 		if not e.countOnly then
-			list[#list + 1] = { id = id, name = e.name, q = e.q or 1, n = tostring(e.n), gold = Money(e.wt), value = e.wt }
+			list[#list + 1] = {
+				id = id, name = e.name, q = e.q or 1, n = tostring(e.n), gold = Money(e.wt), value = e.wt,
+			}
 		end
 	end
 	table.sort(list, ByValue)
@@ -330,27 +326,18 @@ local function TopItems(s, n)
 	return list
 end
 
--- Sources: rows and total (see SourceRows). Overview now carries these; kept for
--- src/Window.lua's Sources tab until that is removed.
-function View.Sources(db, now, sessionID, known)
-	local s = Stats.Compute(db, now, Scope(sessionID))
-	local v = { empty = s.runs == 0 or nil }
-	v.rows, v.total = SourceRows(s, known)
-	return v
-end
-
 -- Overview, "where the gold came from": header = { perHour, delta, gold, est, runs,
 -- length }, sources and total (SourceRows), topItems (at most 3: id, name, q, n,
--- gold, value). `known` as for Sources. bestPerHour (View.SessionInfo's) is
--- accepted for the caller's sake; the overview no longer shows it.
-function View.Overview(db, now, sessionID, _, known)
+-- gold, value). `known` is the character's professions (see SourceRows). All time
+-- has nothing to compare with, so no delta.
+function View.Overview(db, now, sessionID, known)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	if s.runs == 0 then
 		return { empty = true }
 	end
 	local v = {
 		header = {
-			perHour = PerHour(s.marketPerHour), delta = Delta(s, Stats.Compute(db, now)),
+			perHour = PerHour(s.marketPerHour), delta = sessionID ~= "all" and Delta(s, Stats.Compute(db, now)) or nil,
 			gold = Money(s.market), est = s.market > s.gold,
 			runs = ns.Count(s.runs, "run"), length = ns.Duration(s.elapsed),
 		},
@@ -496,7 +483,8 @@ end
 function View.ShareLine(db, now, sessionID)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	local parts = {
-		"MaraFarmer: " .. (s.marketPerHour and ns.Gold(s.marketPerHour) or "-") .. "/hr over " .. ns.Duration(s.elapsed),
+		"MaraFarmer: " .. (s.marketPerHour and ns.Gold(s.marketPerHour) or "-") .. "/hr over "
+			.. ns.Duration(s.elapsed),
 		ns.Count(s.runs, "run"),
 	}
 	if s.bestClear then

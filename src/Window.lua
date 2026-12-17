@@ -1,7 +1,8 @@
 local _, ns = ...
 
--- The window: five tabs (Overview, Sources, Loot, Runs, Records) for the session
--- picked in the header's dropdown, or all time. Opened from the panel's button,
+-- The window: four tabs (Overview, Loot, Runs, Records) for the session picked
+-- in the header's dropdown, or all time. Overview answers "where did my gold come
+-- from"; Runs holds the kill times and gold per run above the table. Opened from the panel's button,
 -- /mf full or /mf history; it replaced the old History window.
 --
 -- Everything shown comes from src/View.lua, which is tested; this file only places
@@ -32,10 +33,9 @@ local HEADER, TABS, FOOTER = 30, 24, 30
 local TOP, BOTTOM = 10, 6                          -- the panes' margins inside the body
 local VIEW = HEIGHT - HEADER - TABS - FOOTER - 2 - TOP - BOTTOM -- a pane's visible height (2: the rules)
 local ROW, SUB_ROW, GAP = 18, 16, 8
-local TILE_W, TILE_H = (INNER - GAP * 3) / 4, 54
-local LABEL_W, TIMELINE_H = 70, 56                  -- the split timeline
-local CHART_H = 48
-local SHARE_W = 60                                  -- the Sources share bar
+local LABEL_W, TIMELINE_H = 70, 56                  -- the kill-times timeline
+local CHART_H, CHART_BAR = 48, 44                   -- gold per run: height, widest bar
+local BAR_X, BAR_W = 120, 190                       -- a source row's bar
 local CELL_H = 50                                   -- a Records cell
 local LOOT_ROWS = 15
 local WHEEL, FADE, THEME_FADE = 40, 0.25, 0.3
@@ -46,21 +46,17 @@ local WHITE = { 1, 1, 1 }
 
 local TAB_LIST = {
 	{ key = "overview", label = "Overview" },
-	{ key = "sources", label = "Sources" },
 	{ key = "loot", label = "Loot" },
 	{ key = "runs", label = "Runs" },
 	{ key = "records", label = "Records" },
 }
-
-local SOURCES_NOTE = "Each item counts at the better of vendor and auction (after the 5% cut). "
-	.. "Soulbound items count at vendor. Click a row for what is inside."
 
 local frame, theme
 local w = {}           -- the frame's fixed regions
 local panes = {}       -- built on first view, by tab key
 local current          -- the tab in front
 local selected         -- the session shown: an id or "all"
-local expanded = {}    -- Sources rows opened, by source key
+local expanded = {}    -- Overview source rows opened, by source key
 local Draw = {}        -- each tab's draw, by key: Draw[key](pane, db, now) -> model, height
 -- View.SessionInfo goes through every session, so it is kept until a session
 -- starts or ends or a run is added (Sessions), not worked out on every refresh.
@@ -329,217 +325,6 @@ local function Colour(key)
 	return theme.bar[key] or theme.bar.other
 end
 
---------------------------------------------------------------------------
--- Overview
---------------------------------------------------------------------------
-
-local function NewTile(pane)
-	local tile = CreateFrame("Frame", nil, pane.content)
-	tile.bg = Solid(tile, "BACKGROUND")
-	tile.bg:SetAllPoints()
-	tile.bg:SetColorTexture(1, 1, 1, 0.035)
-	FillAll(Kit.Border(tile), WHITE, 0.05)
-	tile.label = Text(tile, 9)
-	tile.label:SetPoint("TOPLEFT", 8, -7)
-	tile.value = Text(tile, 16)
-	tile.est = Text(tile, 8)
-	tile.est:SetText("est")
-	tile.arrow = tile:CreateTexture(nil, "OVERLAY")
-	tile.arrow:SetSize(12, 12)
-	tile.arrow:SetPoint("BOTTOMLEFT", 5, 5)
-	tile.sub = Text(tile, 10)
-	return tile
-end
-
-local function DrawTile(tile, t, width)
-	tile.label:SetText(t.label:upper())
-	Ink(tile.label, theme.muted)
-	tile.value:SetFont(Kit.FONT, t.hero and 24 or 16)
-	tile.value:ClearAllPoints()
-	tile.value:SetPoint("TOPLEFT", 8, t.hero and -17 or -19)
-	tile.value:SetText(t.value or "-")
-	Ink(tile.value, theme.text)
-	tile.est:ClearAllPoints()
-	tile.est:SetPoint("TOPLEFT", tile.value, "TOPLEFT", tile.value:GetStringWidth() + 2, 1)
-	Ink(tile.est, theme.muted)
-	tile.est:SetShown(t.est and true or false)
-
-	local sub = t.sub or ""
-	tile.sub:ClearAllPoints()
-	if t.delta and t.delta.flat then
-		tile.arrow:Hide()
-		sub = Code(theme.text) .. t.delta.pct .. " vs avg|r" .. (t.sub and ("   " .. t.sub) or "")
-		tile.sub:SetPoint("BOTTOMLEFT", 8, 6)
-		tile.sub:SetWidth(width - 16)
-	elseif t.delta then
-		local c = t.delta.up and theme.pos or theme.neg
-		tile.arrow:SetTexture(t.delta.up and ARROW_UP or ARROW_DOWN)
-		tile.arrow:SetVertexColor(c[1], c[2], c[3])
-		tile.arrow:Show()
-		sub = Code(c) .. t.delta.pct .. " vs avg|r" .. (t.sub and ("   " .. t.sub) or "")
-		tile.sub:SetPoint("LEFT", tile.arrow, "RIGHT", 1, 0)
-		tile.sub:SetWidth(width - 30)
-	else
-		tile.arrow:Hide()
-		tile.sub:SetPoint("BOTTOMLEFT", 8, 6)
-		tile.sub:SetWidth(width - 16)
-	end
-	tile.sub:SetText(sub)
-	Ink(tile.sub, theme.muted)
-end
-
-local function Tiles(pane, y, tiles)
-	local col, top = 0, y
-	for _, t in ipairs(tiles) do
-		local span = t.hero and 2 or 1
-		if col + span > 4 then
-			col, top = 0, top + TILE_H + GAP
-		end
-		local width = TILE_W * span + GAP * (span - 1)
-		local tile = Get(pane, "tile", NewTile)
-		tile:SetSize(width, TILE_H)
-		At(pane, tile, col * (TILE_W + GAP), top)
-		DrawTile(tile, t, width)
-		col = col + span
-	end
-	return top + TILE_H
-end
-
--- Two tracks, the best run above this one, each cut at its route-boss kills, with
--- each boss's time and split (against the best) in a column underneath.
-local function Timeline(pane, y, vs)
-	local rows, track = vs.rows, INNER - LABEL_W
-	local max = 60
-	for _, row in ipairs(rows) do
-		max = math.max(max, row.thisValue or 0, row.bestValue or 0)
-	end
-	max = max * 1.04
-	local function X(seconds)
-		return LABEL_W + math.floor(seconds / max * track + 0.5)
-	end
-	local function Track(top, label, field, c, alpha)
-		local text = Get(pane, "tlLabel", Label(10))
-		At(pane, text, 0, top - 1)
-		text:SetText(label)
-		Ink(text, theme.muted)
-		local bg = Get(pane, "tlTrack", Tex("BORDER"))
-		At(pane, bg, LABEL_W, top)
-		bg:SetSize(track, 8)
-		Fill(bg, WHITE, 0.05)
-		local times = {}
-		for _, row in ipairs(rows) do
-			times[#times + 1] = row[field]
-		end
-		table.sort(times)
-		local prev = 0
-		for _, at in ipairs(times) do
-			local seg = Get(pane, "tlSeg", Tex("ARTWORK"))
-			At(pane, seg, X(prev), top)
-			seg:SetSize(math.max(1, X(at) - X(prev) - 2), 8)
-			Fill(seg, c, alpha)
-			local mark = Get(pane, "tlMark", Tex("OVERLAY"))
-			At(pane, mark, X(at) - 1, top - 2)
-			mark:SetSize(2, 12)
-			Fill(mark, theme.text, 0.8)
-			prev = at
-		end
-	end
-	Track(y, vs.bestLabel, "bestValue", theme.money.gold, 0.55)
-	Track(y + 14, vs.thisLabel, "thisValue", theme.accent2, 1)
-
-	local width = track / math.max(1, #rows)
-	for i, row in ipairs(rows) do
-		local x = LABEL_W + math.floor((i - 1) * width)
-		local name = Get(pane, "tlName", Label(10))
-		At(pane, name, x, y + 30)
-		name:SetWidth(width - 4)
-		name:SetText(row.name)
-		Ink(name, theme.muted)
-		local time = Get(pane, "tlTime", Label(11))
-		At(pane, time, x, y + 42)
-		time:SetWidth(width - 4)
-		local delta = row.delta and ("  " .. Code(row.ahead and theme.pos or theme.neg) .. row.delta .. "|r") or ""
-		time:SetText(row.this .. delta)
-		Ink(time, theme.text)
-	end
-	return y + TIMELINE_H
-end
-
-local function NewBar(pane)
-	local bar = CreateFrame("Button", nil, pane.content)
-	bar.fill = bar:CreateTexture(nil, "ARTWORK")
-	bar.fill:SetPoint("BOTTOMLEFT")
-	bar.fill:SetPoint("BOTTOMRIGHT")
-	bar:EnableMouseWheel(true)
-	bar:SetScript("OnMouseWheel", function(_, delta)
-		Wheel(pane, delta)
-	end)
-	bar:SetScript("OnEnter", Enter)
-	bar:SetScript("OnLeave", HideTip)
-	return bar
-end
-
-local function BarTip(r)
-	TipTitle("Run " .. r.label)
-	TipPair("Gold", r.gold)
-	if r.best then
-		TipLine("Richest run here", theme.money.gold)
-	end
-	if r.open then
-		TipLine("In progress", theme.accent)
-	end
-end
-
--- A bar per run: the richest in gold (tagged "richest"), the open run in the
--- accent colour. With more runs than pixels, the latest that fit.
-local function Chart(pane, y, runs)
-	local n = #runs
-	local first = math.max(1, n - INNER + 1)
-	local count = n - first + 1
-	local gap = count <= 40 and 3 or (count <= 120 and 1 or 0)
-	local width = math.max(1, math.min(28, math.floor((INNER - gap * (count - 1)) / count)))
-	local top, x = y + 12, 0
-	for i = first, n do
-		local r = runs[i]
-		local bar = Get(pane, "bar", NewBar)
-		bar:SetSize(width, CHART_H)
-		At(pane, bar, x, top)
-		bar.fill:SetHeight(math.max(2, math.floor(r.height * CHART_H + 0.5)))
-		local c = r.best and theme.money.gold or (r.open and theme.accent or theme.accent2)
-		Anim.Gradient(bar.fill, "VERTICAL", { c[1], c[2], c[3], 0.35 }, { c[1], c[2], c[3], 1 })
-		bar.tip, bar.data = BarTip, r
-		if r.best then
-			local tag = Get(pane, "tag", Label(9))
-			tag:ClearAllPoints()
-			if x < 20 then
-				tag:SetPoint("BOTTOMLEFT", bar.fill, "TOPLEFT", 0, 2)
-			elseif x > INNER - 40 then
-				tag:SetPoint("BOTTOMRIGHT", bar.fill, "TOPRIGHT", 0, 2)
-			else
-				tag:SetPoint("BOTTOM", bar.fill, "TOP", 0, 2)
-			end
-			tag:SetText("richest")
-			Ink(tag, theme.money.gold)
-		end
-		x = x + width + gap
-	end
-	local bottom = top + CHART_H + 3
-	if n > 0 then
-		local left = Get(pane, "axis", Label(9, "LEFT"))
-		At(pane, left, 0, bottom)
-		left:SetText(runs[first].label)
-		Ink(left, theme.muted)
-		if n > first then
-			local right = Get(pane, "axis", Label(9, "LEFT"))
-			right:ClearAllPoints()
-			right:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", math.max(x - gap, 24), -bottom)
-			right:SetText(runs[n].label)
-			Ink(right, theme.muted)
-		end
-	end
-	return bottom + 12
-end
-
 -- A section title for the selected session: "<what>, all time", "<what> this
 -- session" for the one being played, else "<what>" alone (a past session).
 local function ForSession(db, what)
@@ -551,41 +336,73 @@ local function ForSession(db, what)
 	return what
 end
 
-function Draw.overview(pane, db, now)
-	local v = View.Overview(db, now, selected, sessions and sessions.bestPerHour)
-	if v.empty then
-		return v, 0
-	end
-	local y = Tiles(pane, 0, v.tiles)
-	if #v.vsBest.rows > 0 then
-		y = Section(pane, y, "This run vs your best run")
-		y = Timeline(pane, y, v.vsBest)
-	end
-	y = Section(pane, y, ForSession(db, "Gold per run"))
-	return v, Chart(pane, y, v.chart.runs)
+--------------------------------------------------------------------------
+-- Overview: where the gold came from
+--------------------------------------------------------------------------
+
+local function NewArrow(pane)
+	local arrow = pane.content:CreateTexture(nil, "OVERLAY")
+	arrow:SetSize(12, 12)
+	return arrow
 end
 
---------------------------------------------------------------------------
--- Sources
---------------------------------------------------------------------------
+-- The header line: gold per hour (large) and its change against all time on the
+-- left; the session's gold, runs and length on the right.
+local function OverviewHeader(pane, db, h)
+	local label = Get(pane, "ovLabel", Label(9))
+	At(pane, label, 0, 0)
+	label:SetText("GOLD PER HOUR")
+	Ink(label, theme.muted)
+	local rate = Get(pane, "ovRate", Label(20))
+	At(pane, rate, 0, 12)
+	rate:SetText(h.perHour)
+	Ink(rate, theme.text)
+	local x = math.floor(rate:GetStringWidth() + 0.5) + 8
+	local d = h.delta
+	if d then
+		local c = d.flat and theme.text or (d.up and theme.pos or theme.neg)
+		if not d.flat then
+			local arrow = Get(pane, "ovArrow", NewArrow)
+			At(pane, arrow, x, 18)
+			arrow:SetTexture(d.up and ARROW_UP or ARROW_DOWN)
+			arrow:SetVertexColor(c[1], c[2], c[3])
+			x = x + 13
+		end
+		local pct = Get(pane, "ovDelta", Label(11))
+		At(pane, pct, x, 19)
+		pct:SetText(Code(c) .. d.pct .. "|r vs avg")
+		Ink(pct, theme.muted)
+	end
 
--- x, width, justify, heading. The first column leaves room for the colour dot.
-local SOURCE_COLUMNS = {
-	{ 14, 112, "LEFT", "Source" }, { 128 + SHARE_W + 4, 36, "LEFT", "" }, { 228, 72, nil, "Session" },
-	{ 300, 64, nil, "Per run" }, { 364, 64, nil, "Per hour" }, { 428, 40, nil, "Count" }, { 468, 68, nil, "Each" },
-}
-local SOURCE_HEAD = {
-	{ 0, 126, "LEFT", "Source" }, { 128, 100, "LEFT", "Share" }, SOURCE_COLUMNS[3], SOURCE_COLUMNS[4],
-	SOURCE_COLUMNS[5], SOURCE_COLUMNS[6], SOURCE_COLUMNS[7],
-}
-local DETAIL_COLUMNS = {
-	{ 22, 104, "LEFT" }, { 128, 100, "LEFT" }, { 228, 72 }, { 300, 64 }, { 364, 64 }, { 428, 40 }, { 468, 68 },
-}
+	local right = Get(pane, "ovLabel", Label(9))
+	right:ClearAllPoints()
+	right:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", INNER, 0)
+	right:SetText(ForSession(db, "Gold"):upper())
+	Ink(right, theme.muted)
+	local session = Get(pane, "ovSession", Label(13, "RIGHT"))
+	session:ClearAllPoints()
+	session:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", INNER, -17)
+	local muted = Code(theme.muted)
+	session:SetText(h.gold .. (h.est and (" " .. muted .. "est|r") or "") .. muted .. "  -  |r" .. h.runs
+		.. muted .. "  -  |r" .. h.length)
+	Ink(session, theme.text)
+	return 40
+end
+
+-- x, width, justify of a source row's cells: name (after the colour dot), share,
+-- gold and gold per hour. The bar sits between the name and the share.
+local SOURCE_COLUMNS = { { 14, 100, "LEFT" }, { BAR_X + BAR_W + 4, 40 }, { 362, 80 }, { 446, 90 } }
+-- An opened row's lines: name, what it is (kills, corpses, count), gold.
+local DETAIL_COLUMNS = { { 22, 160, "LEFT" }, { 186, 170, "LEFT" }, { 362, 80 } }
 
 local function SourceTip(r)
 	TipTitle(r.label)
 	TipPair("Value", r.gold)
 	TipPair("Vendor only", r.vendor)
+	TipPair("Share", r.pct)
+	TipPair("Per run", r.perRun)
+	TipPair("Per hour", r.perHour)
+	TipPair("Count", r.count)
 	if r.eachLabel then
 		TipPair("Each (" .. r.eachLabel .. ")", r.each)
 	end
@@ -602,36 +419,34 @@ local function ToggleSource(row)
 	end
 end
 
--- The extra parts of a source row: colour dot and share bar.
-local function SourceRow(pane, y, r)
+-- A source: colour dot, name, a bar as long as its share (the largest share fills
+-- the track), then share, gold and gold per hour.
+local function SourceRow(pane, y, r, maxShare)
 	local row = Row(pane, "source", y, ROW, SOURCE_COLUMNS)
 	if not row.dot then
 		row.dot = Solid(row, "ARTWORK")
 		row.dot:SetSize(8, 8)
 		row.dot:SetPoint("LEFT", row, "LEFT", 0, 0)
-		row.shareBg = Solid(row, "BORDER")
-		row.shareBg:SetSize(SHARE_W, 5)
-		row.shareBg:SetPoint("LEFT", row, "LEFT", 128, 0)
-		row.share = Solid(row, "ARTWORK")
-		row.share:SetHeight(5)
-		row.share:SetPoint("LEFT", row.shareBg, "LEFT")
+		row.track = Solid(row, "BORDER")
+		row.track:SetSize(BAR_W, 8)
+		row.track:SetPoint("LEFT", row, "LEFT", BAR_X, 0)
+		row.bar = Solid(row, "ARTWORK")
+		row.bar:SetHeight(8)
+		row.bar:SetPoint("LEFT", row.track, "LEFT")
 	end
 	local c = Colour(r.colourKey)
 	Fill(row.dot, c)
-	Fill(row.shareBg, WHITE, 0.06)
-	row.share:SetWidth(math.max(1, r.share * SHARE_W))
-	Fill(row.share, c)
-	local more = r.expand and ("  " .. Code(theme.muted) .. (expanded[r.key] and "-" or "+") .. "|r") or ""
+	Fill(row.track, WHITE, 0.04)
+	row.bar:SetWidth(math.max(1, math.floor(r.share / maxShare * BAR_W + 0.5)))
+	Fill(row.bar, c)
+	local muted = Code(theme.muted)
+	local more = r.expand and ("  " .. muted .. (expanded[r.key] and "-" or "+") .. "|r") or ""
 	local cells = row.cells
 	cells[1]:SetText(r.label .. more)
 	cells[2]:SetText(r.pct)
 	Ink(cells[2], theme.muted)
 	cells[3]:SetText(r.gold)
-	cells[4]:SetText(r.perRun)
-	cells[5]:SetText(r.perHour)
-	cells[6]:SetText(r.count)
-	cells[7]:SetText(r.each)
-	Ink(cells[7], theme.muted)
+	cells[4]:SetText(r.perHour .. muted .. " /hr|r")
 	row.tip, row.data = SourceTip, r
 	row:SetScript("OnClick", function(self)
 		ns.Protect(ToggleSource, self)
@@ -649,33 +464,25 @@ local function Detail(pane, y, key, e)
 	end
 	cells[1]:SetText(e.name)
 	if key == "boss" then
-		cells[2]:SetText("best " .. e.bestFight .. ", avg " .. e.avgFight)
-		cells[6]:SetText(e.kills)
+		cells[2]:SetText(ns.Count(tonumber(e.kills) or 0, "kill") .. ", best " .. e.bestFight .. ", avg " .. e.avgFight)
 	elseif key == "mob" then
-		cells[6]:SetText(e.count)
+		cells[2]:SetText(ns.Count(tonumber(e.count) or 0, "corpse") .. " looted")
 	else
 		cells[1]:SetTextColor(Kit.QualityColour(e.q or 1))
+		cells[2]:SetText("x" .. e.n)
 		cells[3]:SetText(e.gold)
-		cells[6]:SetText(e.n)
+		Ink(cells[3], theme.text)
 	end
 end
 
-local function NewNote(pane)
-	local fs = Text(pane.content, 10)
-	fs:SetWordWrap(true)
-	fs:SetWidth(INNER)
-	return fs
-end
-
-function Draw.sources(pane, db, now)
-	local me = ns.Call(UnitName, "player")
-	local v = View.Sources(db, now, selected, me and db.profs[me])
-	if v.empty then
-		return v, 0
+local function Sources(pane, y, rows)
+	local maxShare = 0
+	for _, r in ipairs(rows) do
+		maxShare = math.max(maxShare, r.share)
 	end
-	local y = Head(pane, 0, SOURCE_HEAD)
-	for _, r in ipairs(v.rows) do
-		SourceRow(pane, y, r)
+	maxShare = maxShare > 0 and maxShare or 1
+	for _, r in ipairs(rows) do
+		SourceRow(pane, y, r, maxShare)
 		y = y + ROW
 		if r.expand and expanded[r.key] then
 			if #r.expand == 0 then
@@ -692,19 +499,46 @@ function Draw.sources(pane, db, now)
 			y = y + 4
 		end
 	end
-	local total = Row(pane, "total", y, ROW + 2, SOURCE_COLUMNS)
-	Fill(total.line, theme.accent2, 0.4)
-	total.cells[1]:SetText(v.total.label)
-	total.cells[3]:SetText(v.total.gold)
-	total.cells[4]:SetText(v.total.perRun)
-	total.cells[5]:SetText(v.total.perHour)
-	total:EnableMouse(false)
-	y = y + ROW + 10
-	local note = Get(pane, "note", NewNote)
-	At(pane, note, 0, y)
-	note:SetText(SOURCES_NOTE)
-	Ink(note, theme.muted)
-	return v, y + 28
+	return y
+end
+
+-- "TOP ITEMS" and one line: each item in its quality colour, its count when more
+-- than one, and its gold.
+local function TopItems(pane, y, items)
+	local rule = Get(pane, "ovRule", Tex("ARTWORK"))
+	At(pane, rule, 0, y + 8)
+	rule:SetSize(INNER, 1)
+	Fill(rule, theme.accent2, 0.25)
+	local label = Get(pane, "ovLabel", Label(9))
+	At(pane, label, 0, y + 18)
+	label:SetText("TOP ITEMS")
+	Ink(label, theme.accent2)
+	local parts, sep = {}, Code(theme.muted) .. "  -  |r"
+	for _, e in ipairs(items) do
+		local r, g, b = Kit.QualityColour(e.q)
+		parts[#parts + 1] = Code({ r, g, b }) .. e.name .. "|r" .. (e.n ~= "1" and (" x" .. e.n) or "") .. " " .. e.gold
+	end
+	local line = Get(pane, "ovItems", Label(11))
+	At(pane, line, 70, y + 16)
+	line:SetWidth(INNER - 70)
+	line:SetText(table.concat(parts, sep))
+	Ink(line, theme.text)
+	return y + 32
+end
+
+function Draw.overview(pane, db, now)
+	local me = ns.Call(UnitName, "player")
+	local v = View.Overview(db, now, selected, me and db.profs[me])
+	if v.empty then
+		return v, 0
+	end
+	local y = OverviewHeader(pane, db, v.header)
+	y = Section(pane, y, "Where it came from")
+	y = Sources(pane, y, v.sources)
+	if #v.topItems > 0 then
+		y = TopItems(pane, y, v.topItems)
+	end
+	return v, y + 4
 end
 
 --------------------------------------------------------------------------
@@ -813,8 +647,192 @@ function Draw.loot(pane, db, now)
 end
 
 --------------------------------------------------------------------------
--- Runs
+-- Runs: kill times, gold per run and the table
 --------------------------------------------------------------------------
+
+-- Each boss's name and time under the tracks, centred on its mark (this run's
+-- kill, else the fastest clear's) and pushed apart where marks are close (Rotgrip
+-- dies beside Gizlock). Bosses with no time on either track are left out.
+local function KillNames(pane, y, rows, X)
+	local blocks = {}
+	for _, row in ipairs(rows) do
+		local at = row.thisValue or row.bestValue
+		if at then
+			local name = Get(pane, "tlName", Label(10))
+			name:SetText(row.name)
+			Ink(name, theme.muted)
+			local time = Get(pane, "tlTime", Label(11))
+			if row.thisValue then
+				local c = row.ahead and theme.pos or theme.neg
+				time:SetText(row.this .. (row.delta and ("  " .. Code(c) .. row.delta .. "|r") or ""))
+				Ink(time, theme.text)
+			else
+				time:SetText("best " .. row.best)
+				Ink(time, theme.muted)
+			end
+			local width = math.ceil(math.max(name:GetStringWidth(), time:GetStringWidth()))
+			blocks[#blocks + 1] = { name = name, time = time, width = width, x = X(at) - width / 2 }
+		end
+	end
+	table.sort(blocks, function(a, b)
+		return a.x < b.x
+	end)
+	local edge = LABEL_W
+	for _, b in ipairs(blocks) do
+		b.x = math.max(b.x, edge)
+		edge = b.x + b.width + 8
+	end
+	edge = INNER
+	for i = #blocks, 1, -1 do
+		local b = blocks[i]
+		b.x = math.min(b.x, edge - b.width)
+		edge = b.x - 8
+	end
+	for _, b in ipairs(blocks) do
+		local x = math.floor(b.x + 0.5)
+		At(pane, b.name, x, y)
+		At(pane, b.time, x, y + 12)
+	end
+end
+
+-- Two tracks, the fastest clear above this run, each labelled at its left and cut
+-- at its route-boss kills, with each boss's name and time (and split against the
+-- fastest) underneath.
+local function Timeline(pane, y, vs)
+	local rows, track = vs.rows, INNER - LABEL_W
+	local max = 60
+	for _, row in ipairs(rows) do
+		max = math.max(max, row.thisValue or 0, row.bestValue or 0)
+	end
+	max = max * 1.04
+	local function X(seconds)
+		return LABEL_W + math.floor(seconds / max * track + 0.5)
+	end
+	local function Track(top, label, field, c, alpha)
+		local text = Get(pane, "tlLabel", Label(10))
+		At(pane, text, 0, top - 1)
+		text:SetText(label)
+		Ink(text, theme.muted)
+		local bg = Get(pane, "tlTrack", Tex("BORDER"))
+		At(pane, bg, LABEL_W, top)
+		bg:SetSize(track, 8)
+		Fill(bg, WHITE, 0.05)
+		local times = {}
+		for _, row in ipairs(rows) do
+			times[#times + 1] = row[field]
+		end
+		table.sort(times)
+		local prev = 0
+		for _, at in ipairs(times) do
+			local seg = Get(pane, "tlSeg", Tex("ARTWORK"))
+			At(pane, seg, X(prev), top)
+			seg:SetSize(math.max(1, X(at) - X(prev) - 2), 8)
+			Fill(seg, c, alpha)
+			local mark = Get(pane, "tlMark", Tex("OVERLAY"))
+			At(pane, mark, X(at) - 1, top - 2)
+			mark:SetSize(2, 12)
+			Fill(mark, theme.text, 0.8)
+			prev = at
+		end
+	end
+	Track(y, vs.bestLabel, "bestValue", theme.money.gold, 0.55)
+	Track(y + 14, vs.thisLabel, "thisValue", theme.accent2, 1)
+	KillNames(pane, y + 30, rows, X)
+	return y + TIMELINE_H
+end
+
+local function NewBar(pane)
+	local bar = CreateFrame("Button", nil, pane.content)
+	bar.fill = bar:CreateTexture(nil, "ARTWORK")
+	bar.fill:SetPoint("BOTTOMLEFT")
+	bar.fill:SetPoint("BOTTOMRIGHT")
+	bar:EnableMouseWheel(true)
+	bar:SetScript("OnMouseWheel", function(_, delta)
+		Wheel(pane, delta)
+	end)
+	bar:SetScript("OnEnter", Enter)
+	bar:SetScript("OnLeave", HideTip)
+	return bar
+end
+
+local function BarTip(r)
+	TipTitle("Run " .. r.label)
+	TipPair("Gold", r.gold)
+	if r.best then
+		TipLine("Richest run here", theme.money.gold)
+	end
+	if r.open then
+		TipLine("In progress", theme.accent)
+	end
+end
+
+-- A bar per run: the richest in gold, the open run in the accent colour, each
+-- with its gold above it. Where a figure is wider than its bar's slot, only the
+-- richest and the open run keep theirs. With more runs than pixels, the latest
+-- that fit.
+local function Chart(pane, y, runs)
+	local n = #runs
+	local first = math.max(1, n - INNER + 1)
+	local count = n - first + 1
+	local gap = count <= 40 and 3 or (count <= 120 and 1 or 0)
+	local width = math.max(1, math.min(CHART_BAR, math.floor((INNER - gap * (count - 1)) / count)))
+	local top, x = y + 12, 0
+	local labels, crowded = {}, false
+	for i = first, n do
+		local r = runs[i]
+		local bar = Get(pane, "bar", NewBar)
+		bar:SetSize(width, CHART_H)
+		At(pane, bar, x, top)
+		bar.fill:SetHeight(math.max(2, math.floor(r.height * CHART_H + 0.5)))
+		local c = r.best and theme.money.gold or (r.open and theme.accent or theme.accent2)
+		Anim.Gradient(bar.fill, "VERTICAL", { c[1], c[2], c[3], 0.35 }, { c[1], c[2], c[3], 1 })
+		bar.tip, bar.data = BarTip, r
+		local tag = Get(pane, "tag", Label(9))
+		tag:SetText(r.gold)
+		Ink(tag, r.best and theme.money.gold or (r.open and theme.accent or theme.muted))
+		local tw = tag:GetStringWidth()
+		if tw > width + gap - 2 then
+			crowded = true
+		end
+		local bottom = top + CHART_H - math.max(2, math.floor(r.height * CHART_H + 0.5))
+		local left = math.min(math.max(0, x + width / 2 - tw / 2), INNER - tw)
+		labels[#labels + 1] = { tag = tag, r = r, left = left, right = left + tw, y = bottom - 11 }
+		x = x + width + gap
+	end
+	-- Crowded: only the richest and the open run, the open one dropped if it meets the richest.
+	local richest
+	for _, l in ipairs(labels) do
+		if l.r.best then
+			richest = l
+		end
+	end
+	for _, l in ipairs(labels) do
+		local keep = not crowded or l.r.best
+		if crowded and l.r.open and not l.r.best then
+			keep = not richest or l.left >= richest.right + 4 or l.right <= richest.left - 4
+		end
+		if keep then
+			At(pane, l.tag, math.floor(l.left + 0.5), l.y)
+		else
+			l.tag:Hide()
+		end
+	end
+	local bottom = top + CHART_H + 3
+	if n > 0 then
+		local left = Get(pane, "axis", Label(9, "LEFT"))
+		At(pane, left, 0, bottom)
+		left:SetText(runs[first].label)
+		Ink(left, theme.muted)
+		if n > first then
+			local right = Get(pane, "axis", Label(9, "LEFT"))
+			right:ClearAllPoints()
+			right:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", math.max(x - gap, 24), -bottom)
+			right:SetText(runs[n].label)
+			Ink(right, theme.muted)
+		end
+	end
+	return bottom + 12
+end
 
 local function RunTip(r)
 	TipTitle("Run " .. r.number)
@@ -852,9 +870,17 @@ function Draw.runs(pane, db, now)
 	if v.empty then
 		return v, 0
 	end
+	local y = 0
+	if v.killTimes and #v.killTimes.rows > 0 then
+		y = Section(pane, y, "Kill times")
+		y = Timeline(pane, y, v.killTimes)
+	end
+	y = Section(pane, y, ForSession(db, "Gold per run"))
+	y = Chart(pane, y, v.chart.runs)
+	y = Section(pane, y, ForSession(db, "Runs"))
 	local columns = RunColumns(v.columns)
 	local splits = #v.columns
-	local y = Head(pane, 0, columns)
+	y = Head(pane, y, columns)
 	-- Newest first, so the run being played is on top.
 	for i = #v.rows, 1, -1 do
 		local r = v.rows[i]
@@ -1318,6 +1344,8 @@ local function Build()
 	w.empty:Hide()
 end
 
+-- The saved tab, or Overview for one no longer there (a save from before the
+-- Sources tab was folded into Overview) or anything unknown.
 local function ValidTab(key)
 	for _, def in ipairs(TAB_LIST) do
 		if def.key == key then

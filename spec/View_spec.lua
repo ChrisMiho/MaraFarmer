@@ -28,7 +28,7 @@ describe("View", function()
 		assert.is_true(View.Panel(db, T).empty)
 		assert.equal("all", View.DefaultSession(db, T))
 		assert.has_no.errors(function()
-			View.Overview(db, T, "all"); View.Sources(db, T, "all", {}); View.Loot(db, T, "all")
+			View.Overview(db, T, "all", {}); View.Loot(db, T, "all")
 			View.Runs(db, T, "all"); View.Records(db, T); View.Header(db, T, "all")
 		end)
 		assert.is_true(View.Overview(db, T, "all").empty)
@@ -143,9 +143,9 @@ describe("View", function()
 		Run.Loot(db, T + 60, { id = 7, name = "Thick Leather", quality = 1, count = 3, value = 50, kind = "skin" })
 		Run.Corpses(db, T + 70, { { guid = "a", npc = 11783 }, { guid = "b", npc = 999999 } }, ns.Data.bosses)
 		Run.Money(db, T + 70, 1000, false)
-		local v = View.Sources(db, T + 100, View.DefaultSession(db, T + 100), {})
+		local v = View.Overview(db, T + 100, View.DefaultSession(db, T + 100), {})
 		local byKey = {}
-		for _, row in ipairs(v.rows) do byKey[row.key] = row end
+		for _, row in ipairs(v.sources) do byKey[row.key] = row end
 		assert.equal("Tinkerer Gizlock", byKey.boss.expand[1].name)
 		assert.equal("1", byKey.boss.expand[1].kills)
 		local names = {}
@@ -188,7 +188,7 @@ describe("View", function()
 		assert.equal("-", v.items[1].total)
 		assert.equal("-", v.items[1].each)
 		local skin
-		for _, row in ipairs(View.Sources(db, T + 10, session, { skin = true }).rows) do
+		for _, row in ipairs(View.Overview(db, T + 10, session, { skin = true }).sources) do
 			if row.key == "skin" then skin = row end
 		end
 		assert.equal("4", skin.expand[1].n)
@@ -267,22 +267,6 @@ describe("View", function()
 		assert.is_true(v.chart.runs[2].best)
 		assert.is_true(v.chart.runs[2].open)
 		assert.equal(1, v.chart.runs[2].height)
-	end)
-
-	it("finds the best qualifying session rate with the session list, as Records does", function()
-		clear(T, 240, 5000)
-		clear(T + 900, 240, 7000)
-		clear(T + 1800, 240, 9000)
-		local now = T + 2200
-		local info = View.SessionInfo(db, now)
-		assert.equal(2, #info.list)
-		assert.is_number(info.bestPerHour)
-		assert.equal(ns.Stats.Records(db, now).bestSession.perHour, info.bestPerHour)
-	end)
-
-	it("has no best session rate until a session qualifies", function()
-		clear(T, 240, 5000)
-		assert.is_nil(View.SessionInfo(db, T + 300).bestPerHour)
 	end)
 
 	it("gives the split timeline each kill's time in seconds", function()

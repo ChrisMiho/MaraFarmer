@@ -16,15 +16,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
   gold up as it lands, floats a "+12g" chip in the source's colour, flashes a new split
   green or red, and pops up good drops under the panel.
 - A window in your theme's colours (`/mf full`, `/mf history` or the panel's window
-  button). Pick a session, or all time, at the top; five tabs show it: Overview (gold
-  per hour, gold, clears, time inside and gathering as tiles, this run against your
-  fastest, and a bar per run with the richest marked), Sources (each source's share,
-  gold per run and per hour; click a row for its bosses, mobs or materials), Loot (the
-  most valuable items and how each was priced, the quality of everything looted, and cash
-  in hand), Runs (each run's splits, gold and deaths, the fastest marked) and Records
+  button). Pick a session, or all time, at the top; four tabs show it: Overview (gold
+  per hour against your average, the session's gold, and a labelled bar per source with
+  its share, gold and gold per hour; click a source for its bosses, mobs or materials;
+  then the top three items), Loot (the most valuable items and how each was priced, the
+  quality of everything looted, and cash in hand), Runs (kill times for this run against
+  your fastest clear, gold per run, and each run's splits, gold and deaths) and Records
   (your all-time bests). Share to chat puts a summary in the chat box for you to send;
   Start new session ends this one, and its chat line gives the session's gold and gold
   per hour at the same best-of figures. Escape closes it.
+- The window opens on where your gold came from; kill times and gold per run moved to
+  Runs.
 - Each item is shown at one figure: the better of its vendor price and its auction price
   (Auctionator) after the 5% auction house cut. Soulbound and quest items always count at
   their vendor price, and tooltips show the vendor price alone. Drops that beat the
