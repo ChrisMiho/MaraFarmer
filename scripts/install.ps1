@@ -27,5 +27,6 @@ Copy-Item (Join-Path $repo "src") $dest -Recurse
 # Only the addon's own sounds: media/examples and media/drafts hold other people's audio.
 New-Item -ItemType Directory -Force (Join-Path $dest "media") | Out-Null
 Copy-Item (Join-Path $repo "media\*.mp3") (Join-Path $dest "media")
+Copy-Item (Join-Path $repo "media\*.tga") (Join-Path $dest "media")
 
 Write-Host "Installed to $dest - type /reload in game."

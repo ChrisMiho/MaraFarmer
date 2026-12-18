@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- A trash can on the panel, off until you turn it on in Settings > Loot. Each click destroys
+  one grey you looted in Maraudon that is worth under your limit, like Destroy next grey.
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.
