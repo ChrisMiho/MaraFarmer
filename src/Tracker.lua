@@ -12,6 +12,8 @@ local _, ns = ...
 --     dead mob cannot be recognised by looking at it, and its name cannot be
 --     learned: /mf mobs lists creature ids;
 --   * gold is the change in the player's money, sorted by where it happened.
+--   * entries into other dungeons, other dungeons' resets and the game's "too many
+--     instances" message feed src/Lockout.lua (the hourly entry cap).
 -- None of this has been confirmed against a real run yet; /mf debug prints each
 -- event as it is handled.
 
@@ -84,8 +86,19 @@ function Tracker.CheckZone()
 				end
 			end
 		end
-	elseif Run.Leave(db, now) then
-		ns.Debug("left the instance")
+	else
+		if Run.Leave(db, now) then
+			ns.Debug("left the instance")
+		end
+		-- Another dungeon counts against the hourly cap too (src/Lockout.lua).
+		local ok, name, kind = pcall(GetInstanceInfo)
+		if ok then
+			name, kind = ns.Plain(name), ns.Plain(kind)
+			if (kind == "party" or kind == "raid") and type(name) == "string" and name ~= "" then
+				local counted = ns.Lockout.Note(db, now, Char(), name)
+				ns.Debug("instance entry", name, counted)
+			end
+		end
 	end
 	Changed()
 end
@@ -474,6 +487,15 @@ function Tracker.Start()
 	ns.On("CHAT_MSG_SYSTEM", function(text)
 		text = ns.Plain(text)
 		local instance = ns.MatchFormat(text, INSTANCE_RESET_SUCCESS)
+		if instance then
+			ns.Lockout.Reset(ns.db, instance)
+		end
+		if type(text) == "string" and type(TRANSFER_ABORT_TOO_MANY_INSTANCES) == "string"
+			and text:find(TRANSFER_ABORT_TOO_MANY_INSTANCES, 1, true) then
+			ns.Lockout.Block(ns.db, ns.Now(), Char())
+			ns.Debug("too many instances")
+			Changed()
+		end
 		if instance and (not ns.db.instanceName or instance == ns.db.instanceName) then
 			Run.Reset(ns.db)
 			ns.Debug("reset seen:", instance)

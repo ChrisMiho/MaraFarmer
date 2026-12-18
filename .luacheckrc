@@ -57,6 +57,7 @@ read_globals = {
 	"MenuUtil",
 	"PlaySound",
 	"ResetInstances",
+	"TRANSFER_ABORT_TOO_MANY_INSTANCES",
 	"STANDARD_TEXT_FONT",
 	"UIParent",
 	"UISpecialFrames",

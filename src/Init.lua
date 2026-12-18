@@ -346,6 +346,7 @@ ns.On("ADDON_LOADED", function(name)
 end)
 
 ns.On("PLAYER_LOGIN", function()
+	ns.Lockout.Prune(ns.db, ns.Now())
 	if ns.db.hud.shown then
 		ns.UI.Show()
 	end
