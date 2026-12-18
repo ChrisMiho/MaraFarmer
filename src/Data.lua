@@ -38,11 +38,19 @@ local Data = {
 }
 ns.Data = Data
 
+-- The drop the player farms for, shown on the Career tab: the Blade of Eternal
+-- Darkness, from Princess Theradras (id and boss as in the installed AtlasLoot
+-- and ForeverDungeonJournal data).
+Data.hunt = { id = 17780, name = "Blade of Eternal Darkness", boss = 12201 }
+
 -- The dungeons the settings' Route tab offers, in list order. Only dungeons the
 -- tracker supports belong here; today that is Maraudon alone. Each names its
 -- instance id, its bosses and the order a full clear meets them.
 Data.dungeons = {
-	{ key = "maraudon", name = "Maraudon", instanceID = Data.instanceID, bosses = Data.bosses, order = Data.order },
+	{
+		key = "maraudon", name = "Maraudon", instanceID = Data.instanceID, bosses = Data.bosses, order = Data.order,
+		hunt = Data.hunt,
+	},
 }
 
 -- The gathering professions, in display order. `spell` is the cast the client
