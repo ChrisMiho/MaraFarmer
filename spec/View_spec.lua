@@ -550,6 +550,9 @@ describe("View", function()
 			end
 			assert.equal("-", v.rows[6].cycle)
 			assert.is_nil(v.rows[5].waited)
+			assert.equal(pace.cycles[v.rows[1].id], v.rows[1].cycleValue)
+			assert.is_truthy(v.rows[1].timeValue)
+			assert.is_nil(v.rows[6].cycleValue)
 			assert.equal("\226\167\151 waited 5:00", v.rows[6].waited)
 		end)
 
@@ -576,6 +579,22 @@ describe("View", function()
 			end
 			local r = View.Records(db, L + 4000)
 			assert.is_truthy(r.rows[1].sub:find(" runs/hr$"))
+		end)
+
+		it("records best session leaves the rate off when there is none", function()
+			for i = 0, 3 do
+				clear(L + i * 700, 240, 5000)
+			end
+			local real = ns.Lockout.Pace
+			ns.Lockout.Pace = function(...)
+				local p = real(...)
+				p.perHour = nil
+				return p
+			end
+			local r = View.Records(db, L + 4000)
+			ns.Lockout.Pace = real
+			assert.is_nil(r.rows[1].sub:find("runs/hr", 1, true))
+			assert.is_nil(r.rows[1].sub:find("0.0", 1, true))
 		end)
 	end)
 end)

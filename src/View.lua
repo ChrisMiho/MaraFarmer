@@ -573,7 +573,8 @@ local function Chart(db, runs)
 end
 
 -- Runs: columns (route boss names) and rows = { id, number, char, started, time,
--- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open },
+-- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open,
+-- cycle / waited (text) and cycleValue / timeValue (seconds, nil when unknown) },
 -- killTimes (the latest run against the fastest clear, see VsBest) and chart.
 function View.Runs(db, now, sessionID)
 	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db)
@@ -596,11 +597,19 @@ function View.Runs(db, now, sessionID)
 			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
 			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
 			best = run == fastest, open = run == db.open,
-			cycle = ns.Duration(pace.cycles[run.id]),
+			cycle = ns.Duration(pace.cycles[run.id]), cycleValue = pace.cycles[run.id],
+			timeValue = Run.Time(run, now),
 			waited = pace.waits[run.id] and ("\226\167\151 waited " .. ns.Duration(pace.waits[run.id])) or nil,
 		}
 	end
 	return v
+end
+
+-- "Me, Dec 18, 1:02:00, 5.4 runs/hr"; the rate is left off when it can't be worked out.
+local function BestSessionSub(db, b, now)
+	local sub = (b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed)
+	local perHour = Lockout.Pace(db, b.id, now).perHour
+	return perHour and (sub .. ", " .. string.format("%.1f", perHour) .. " runs/hr") or sub
 end
 
 -- Records (all time): rows = { key, label, value, sub, q }, fights per route boss
@@ -616,9 +625,7 @@ function View.Records(db, now)
 		rows = {
 			{
 				key = "bestSession", label = "Best session", value = b and PerHour(b.perHour) or "-",
-				sub = b and ((b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed)
-						.. ", " .. string.format("%.1f", Lockout.Pace(db, b.id, now).perHour or 0) .. " runs/hr")
-					or "Needs 30 minutes and 3 runs",
+				sub = b and BestSessionSub(db, b, now) or "Needs 30 minutes and 3 runs",
 			},
 			{
 				key = "fastestClear", label = "Fastest clear", value = ns.Duration(clear and clear.time),
