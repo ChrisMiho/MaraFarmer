@@ -273,6 +273,17 @@ local function Chips(pane, y, presets, get, set)
 		local hover = chip:CreateTexture(nil, "HIGHLIGHT")
 		hover:SetAllPoints()
 		hover:SetColorTexture(1, 1, 1, 0.06)
+		-- Only the extra chip (a saved amount that is no preset) has a tooltip.
+		chip:SetScript("OnEnter", function(self)
+			if self.custom then
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:SetText("your saved amount", 1, 1, 1, 1, true)
+				GameTooltip:Show()
+			end
+		end)
+		chip:SetScript("OnLeave", function()
+			GameTooltip:Hide()
+		end)
 		chip:SetScript("OnClick", function(self)
 			ns.Protect(function()
 				set(self.value)
@@ -288,6 +299,7 @@ local function Chips(pane, y, presets, get, set)
 		for i, choice in ipairs(list) do
 			local chip = Chip(i)
 			chip.value = choice.value
+			chip.custom = i > #presets
 			chip.text:SetText(choice.label)
 			chip:SetWidth(math.floor(chip.text:GetStringWidth() + 0.5) + 14)
 			chip:ClearAllPoints()
@@ -438,13 +450,21 @@ function Contents.sound(pane)
 	y = Chips(pane, y, COIN, function()
 		return db.sounds.good
 	end, function(value)
+		-- The coin never sits above the cha-ching: Sound checks the cha-ching
+		-- first, so the coin could never play.
 		db.sounds.good = value
+		if db.sounds.great < value then
+			db.sounds.great = value
+		end
 	end)
 	y = Section(pane, y - 6, "Cha-ching for a drop worth")
 	y = Chips(pane, y, CHACHING, function()
 		return db.sounds.great
 	end, function(value)
 		db.sounds.great = value
+		if db.sounds.good > value then
+			db.sounds.good = value
+		end
 	end)
 	y = ButtonRow(pane, y - 6, "Hear them", "Test sounds", 84, function()
 		ns.Sound.Test()
