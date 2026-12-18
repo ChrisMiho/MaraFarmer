@@ -783,24 +783,16 @@ function Chart:StopFx()
 end
 
 -- Gold just gained in the open run: `amount` copper, `text` the tag ("+9g").
--- Raises the tip's target at once, so it springs with the sparks; the panel's
--- next rebuild brings the exact value. Sparks and a pulse of the over-the-top
--- marker need motion; the tag shows either way (held still with reduce motion).
+-- Plays at the displayed tip only and never touches the model: a held (merged)
+-- amount is already in the value a rebuild brought, so adding it would count it
+-- twice. The rebuild moves the target and the spring follows. Sparks and a pulse of
+-- the over-the-top marker need motion; the tag shows either way (still with reduce
+-- motion).
 function Chart:Gain(amount, text)
-	local live = self.live
-	if not live or type(amount) ~= "number" or amount <= 0 or not self.xy or not self.frame:IsShown() then
+	if not self.live or type(amount) ~= "number" or amount <= 0 or not self.xy or not self.frame:IsShown() then
 		return
 	end
-	live.value = live.value + amount
-	live.started = true
 	local reduced = Anim.Reduced()
-	if reduced then
-		self.tip = live.value
-	end
-	if not self.revealT then
-		self:CheckCross()
-		self:DrawLive() -- solid from the first gain, before the rebuild says so
-	end
 	local tip = self.xy[#self.xy]
 	if not reduced then
 		local coin = self.theme.bar.coin
