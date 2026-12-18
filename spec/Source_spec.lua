@@ -38,9 +38,9 @@ describe("Source", function()
 
 	it("splits coin in the proportions the window showed", function()
 		window(T)
-		assert.same({ boss = 600, mob = 200, other = 0 }, Source.ClaimCoin(pool, T + 1, 800))
+		assert.same({ boss = 600, mob = 200, pick = 0, box = 0, other = 0 }, Source.ClaimCoin(pool, T + 1, 800))
 		-- Claimed: the next coin has nothing to go on.
-		assert.same({ boss = 0, mob = 0, other = 50 }, Source.ClaimCoin(pool, T + 2, 50))
+		assert.same({ boss = 0, mob = 0, pick = 0, box = 0, other = 50 }, Source.ClaimCoin(pool, T + 2, 50))
 	end)
 
 	it("always hands back exactly the amount it was given", function()
@@ -69,11 +69,33 @@ describe("Source", function()
 		window(T)
 		local late = T + Source.WINDOW + 1
 		assert.equal("other", Source.ClaimItem(pool, late, 17732, 1))
-		assert.same({ boss = 0, mob = 0, other = 70 }, Source.ClaimCoin(pool, late, 70))
+		assert.same({ boss = 0, mob = 0, pick = 0, box = 0, other = 70 }, Source.ClaimCoin(pool, late, 70))
 	end)
 
 	it("treats a source that is not a creature as other", function()
 		Source.Add(pool, T, { { item = 8153, sources = { { guid = "node1", quantity = 1 } } } }, bosses)
 		assert.equal("other", Source.ClaimItem(pool, T, 8153, 1))
+	end)
+
+	it("treats a box opened from the bags as a box, and a chest as other", function()
+		Source.Add(pool, T, {
+			{ item = 7909, sources = { { guid = "Item-0-0-0-0-12345", quantity = 1 } } },
+			{ sources = { { guid = "Item-0-0-0-0-12345", quantity = 900 } } },
+		}, bosses)
+		Source.Add(pool, T, { { item = 3858, sources = { { guid = "GameObject-0-1-2-3-4-5", quantity = 2 } } } }, bosses)
+		assert.equal("box", Source.ClaimItem(pool, T, 7909, 1))
+		assert.equal("other", Source.ClaimItem(pool, T, 3858, 2))
+		assert.is_true(Source.Pending(pool, T, "box"))
+		assert.equal(900, Source.ClaimCoin(pool, T + 1, 900).box)
+		assert.is_false(Source.Pending(pool, T + 1, "box"))
+	end)
+
+	it("files a whole pickpocket window as pickpocket, even from a boss", function()
+		Source.Add(pool, T, {
+			{ item = 16885, sources = { { guid = "boss1", npc = 13596, quantity = 1 } } },
+			{ sources = { { guid = "boss1", npc = 13596, quantity = 80 } } },
+		}, bosses, "pick")
+		assert.equal("pick", Source.ClaimItem(pool, T, 16885, 1))
+		assert.equal(80, Source.ClaimCoin(pool, T, 80).pick)
 	end)
 end)

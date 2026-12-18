@@ -11,7 +11,7 @@ ns.Sound = Sound
 -- the game's coin clink is the sound looting money already makes, and went
 -- unnoticed in a real run. An epic has its own sound (a choir): in the first test the
 -- player found some of the sounds too alike (epic was the cha-ching again).
-local MEDIA = "Interface\\AddOns\\MaraFarmer\\media\\"
+local MEDIA = "Interface\\AddOns\\" .. ns.name .. "\\media\\"
 Sound.files = {
 	coin = MEDIA .. "coin.mp3",
 	chaching = MEDIA .. "chaching.mp3",

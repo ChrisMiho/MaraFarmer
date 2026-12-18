@@ -6,7 +6,7 @@ local _, ns = ...
 --     turned on, or /mf junk), one item
 --     per click: the client refuses an addon's destroy without one, which the
 --     saved log showed when an automatic sweep was tried (it was removed);
---   * only grey (poor) items, and only ones this addon saw looted in Maraudon
+--   * only grey (poor) items, and only ones this addon saw looted in a dungeon
 --     (db.junk), so a grey the player was carrying for a reason is never touched;
 --   * never a stack Auctionator prices at db.junkKeep (1g by default) or more;
 --   * never while something is already on the cursor.
@@ -145,7 +145,7 @@ function Junk.DestroyNext()
 	end
 	local item = NextCandidate()
 	if not item then
-		ns.Print("No grey items from Maraudon left to destroy.")
+		ns.Print("No grey items from a dungeon left to destroy.")
 		Refresh()
 		return false
 	end

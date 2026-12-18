@@ -5,6 +5,10 @@ local addonName, ns = ...
 -- through Plain or Call before it is used or saved.
 
 ns.name = addonName
+-- The addon's name as players read it, in chat, titles and shared lines. The
+-- one place to change when the addon is renamed (the folder name, which media
+-- paths need, is `addonName`).
+ns.TITLE = "MaraFarmer"
 
 local issecret = issecretvalue
 
@@ -173,7 +177,7 @@ function ns.Count(n, noun)
 end
 
 function ns.Print(text)
-	print("|cffffd100MaraFarmer|r " .. tostring(text))
+	print("|cffffd100" .. ns.TITLE .. "|r " .. tostring(text))
 end
 
 -- Tracking notes. Always kept in the saved file (the last LOG_SIZE of them), so

@@ -28,13 +28,17 @@ function Stats.Runs(db, sessionID)
 end
 
 -- The breakdown the player asked for: what bosses dropped, what mobs dropped,
--- what each profession gathered, and raw coin picked up. "other" is what could
--- not be placed: chests, and every item of a run saved before sources existed.
-Stats.BUCKETS = { "boss", "mob", "skin", "herb", "mine", "coin", "other" }
+-- what each profession gathered, what was pickpocketed and found in boxes, and
+-- raw coin picked up. Pickpocket and box coin stays with them (it is most of what
+-- they give); "coin" is the rest. "other" is what could not be placed: chests,
+-- and every item of a run saved before sources existed.
+Stats.BUCKETS = { "boss", "mob", "pick", "box", "skin", "herb", "mine", "coin", "other" }
 Stats.LABELS = {
-	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbalism", mine = "Mining",
-	coin = "Raw gold", other = "Other",
+	boss = "Bosses", mob = "Mobs", pick = "Pickpocket", box = "Boxes", skin = "Skinning", herb = "Herbalism",
+	mine = "Mining", coin = "Raw gold", other = "Chests & other",
 }
+-- Sources whose coin is counted in their own bucket, not in "coin".
+local OWN_COIN = { pick = true, box = true }
 
 function Stats.NewBuckets()
 	local buckets = {}
@@ -63,11 +67,20 @@ function Stats.RunBuckets(run)
 			placedMarket = placedMarket + bucket.market
 		end
 	end
-	buckets.coin.vendor, buckets.coin.market = run.coin, run.coin
+	local ownCoin = 0
+	for key in pairs(OWN_COIN) do
+		local coin = run.by and run.by[key] and run.by[key].coin or 0
+		buckets[key].vendor = buckets[key].vendor + coin
+		buckets[key].market = buckets[key].market + coin
+		ownCoin = ownCoin + coin
+	end
+	buckets.coin.vendor, buckets.coin.market = run.coin - ownCoin, run.coin - ownCoin
 	buckets.other.vendor = math.max(0, run.itemValue - placedVendor)
 	buckets.other.market = math.max(0, (run.marketValue or run.itemValue) - placedMarket)
 	buckets.boss.count = #run.kills
 	buckets.mob.count = run.trashTotal
+	buckets.pick.count = run.picks or 0
+	buckets.box.count = run.boxes or 0
 	for _, entry in ipairs(ns.Data.gathering) do
 		buckets[entry.key].count = run.casts and run.casts[entry.key] or 0
 	end
@@ -77,7 +90,8 @@ end
 -- The rows to show, in order: { key, label, vendor, market, count, share, each }.
 -- A profession is listed when it has anything in it or is in `known` (the
 -- professions this character has been seen to use); "other" only when it holds
--- something. `total` is the best-of gold (Stats market) the shares are of; `each` is
+-- something, and pickpocket and boxes only when they hold or count something.
+-- `total` is the best-of gold (Stats market) the shares are of; `each` is
 -- the best-of value of one counted thing, nil when nothing was counted.
 function Stats.Rows(buckets, total, known)
 	local rows = {}
@@ -89,6 +103,8 @@ function Stats.Rows(buckets, total, known)
 			show = used or (known and known[key]) or false
 		elseif key == "other" then
 			show = bucket.vendor > 0 or bucket.market > 0
+		elseif key == "pick" or key == "box" then
+			show = used -- only for a farm that uses them
 		end
 		if show then
 			rows[#rows + 1] = {
@@ -423,8 +439,9 @@ Stats.RECORD_MIN_TIME = 1800
 Stats.RECORD_MIN_RUNS = 3
 
 -- All-time bests over every saved run. Gold figures are best-of (Run.Market).
--- Entries are nil when there is nothing to record.
-function Stats.Records(db, now)
+-- Entries are nil when there is nothing to record. With `dungeon`, the fastest
+-- clear is that dungeon's (a clear only compares with its own route).
+function Stats.Records(db, now, dungeon)
 	local rec = { fastestFight = {}, lifetime = { gold = 0, runs = 0, elapsed = 0 } }
 	local all = Stats.Compute(db, now)
 	rec.lifetime = { gold = all.market, runs = all.runs, elapsed = all.elapsed }
@@ -443,7 +460,8 @@ function Stats.Records(db, now)
 	end
 
 	for _, run in ipairs(Stats.Runs(db)) do
-		if run.clearAt and (not rec.fastestClear or run.clearAt < rec.fastestClear.time) then
+		local here = not dungeon or Run.Dungeon(run) == dungeon
+		if here and run.clearAt and (not rec.fastestClear or run.clearAt < rec.fastestClear.time) then
 			rec.fastestClear = { time = run.clearAt, runID = run.id, char = run.char }
 		end
 		local gold = Run.Market(run)

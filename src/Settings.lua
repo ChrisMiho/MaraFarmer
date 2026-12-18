@@ -686,7 +686,7 @@ end
 local function BagCheck(pane, y)
 	local half = math.floor((INNER - 8) / 2)
 	local can = CheckBox(pane, 0, y, half, "can be destroyed")
-	can.sub:SetText("greys you looted in Maraudon, worth under the limit")
+	can.sub:SetText("greys you looted in a dungeon, worth under the limit")
 	local kept = CheckBox(pane, half + 8, y, INNER - half - 8, "kept")
 	y = y - BAG_H - 8
 
@@ -701,7 +701,7 @@ local function BagCheck(pane, y)
 		Draw(false)
 	end)
 	button:SetPoint("RIGHT", 0, 0)
-	Tip(button, "Destroys one grey you looted in Maraudon, worth under the limit. It cannot be undone.")
+	Tip(button, "Destroys one grey you looted in a dungeon, worth under the limit. It cannot be undone.")
 
 	drawers[#drawers + 1] = function(t)
 		local split = ns.Junk.Check()
@@ -1043,7 +1043,7 @@ function Contents.loot(pane)
 		db.useAuction = on
 	end)
 	y = Section(pane, y - 4, "Grey items")
-	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your Maraudon greys"
+	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your dungeon greys"
 		.. " one at a time. It cannot be undone.", 3)
 	y = KeepRow(pane, y - 2)
 	y = SwitchRow(pane, y, "Trash can on the panel", "one click destroys one grey worth under the limit", function()

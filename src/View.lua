@@ -30,7 +30,7 @@ local Run, Stats, Data, Lockout = ns.Run, ns.Stats, ns.Data, ns.Lockout
 local View = {}
 ns.View = View
 
-View.EMPTY = "No runs yet: walk into Maraudon to start"
+View.EMPTY = "No runs yet: walk into a dungeon to start"
 View.FOOTER = "Values: best of vendor / auction"
 View.PRICES = "Prices from Auctionator"
 
@@ -45,7 +45,7 @@ local SHORT = {
 	[13601] = "Gizlock", [12201] = "Theradras",
 }
 
-local EACH = { boss = "per kill", mob = "per corpse", coin = "per pickup" }
+local EACH = { boss = "per kill", mob = "per corpse", pick = "per pocket", box = "per box", coin = "per pickup" }
 local QUALITY = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact", "Heirloom" }
 
 local function Money(copper)
@@ -65,8 +65,8 @@ local function Rate(copper, seconds)
 	return seconds > 0 and copper / seconds * 3600 or nil
 end
 
-local function Short(id, name)
-	return SHORT[id] or Data.bosses[id] or name or ("Boss #" .. tostring(id))
+local function Short(id, name, db)
+	return SHORT[id] or Data.BossName(id, db and Run.Focus(db), db, name)
 end
 
 -- nil for all runs, else the session id.
@@ -77,10 +77,12 @@ local function Scope(sessionID)
 	return sessionID
 end
 
--- The route bosses in the order a clear meets them.
-local function Route(db)
-	local route, list = db.route or Data.defaultRoute, {}
-	for _, id in ipairs(Data.order) do
+-- The route bosses of dungeon `key` (the focus dungeon when nil), in the order a
+-- clear meets them.
+local function Route(db, key)
+	key = key or Run.Focus(db)
+	local route, list = Data.Route(db, key), {}
+	for _, id in ipairs(Data.Get(key, db).order) do
 		if route[id] then
 			list[#list + 1] = id
 		end
@@ -104,10 +106,12 @@ local function Delta(s, all)
 	return { pct = ns.Pct(ratio), up = ratio > 0 }
 end
 
-local function FastestClear(runs, exclude)
+-- The fastest clear among `runs` but `exclude`, of dungeon `key` only when given.
+local function FastestClear(runs, exclude, key)
 	local best
 	for _, run in ipairs(runs) do
-		if run ~= exclude and run.clearAt and (not best or run.clearAt < best.clearAt) then
+		local here = not key or Run.Dungeon(run) == key
+		if here and run ~= exclude and run.clearAt and (not best or run.clearAt < best.clearAt) then
 			best = run
 		end
 	end
@@ -162,16 +166,16 @@ end
 local function PanelSplit(db, run)
 	local last = run.kills[#run.kills]
 	if last then
-		local split = { name = Short(last.id, last.name), at = ns.Duration(last.at) }
+		local split = { name = Short(last.id, last.name, db), at = ns.Duration(last.at) }
 		local best = Stats.BestAt(db, last.id, run.id)
 		if best then
 			split.delta, split.ahead = ns.Signed(last.at - best), last.at < best
 		end
 		return split
 	end
-	local id = Route(db)[1]
+	local id = Route(db, Run.Dungeon(run))[1]
 	if id then
-		return { name = Short(id), at = ns.Duration(Stats.BestAt(db, id, run.id)), best = true }
+		return { name = Short(id, nil, db), at = ns.Duration(Stats.BestAt(db, id, run.id)), best = true }
 	end
 	return nil
 end
@@ -287,12 +291,13 @@ end
 -- This run against the fastest clear before it, split at each route boss. Each
 -- row also has thisValue / bestValue, the kill times in seconds, for the timeline.
 local function VsBest(db, run)
-	local best = FastestClear(Stats.Runs(db), run)
+	local key = Run.Dungeon(run)
+	local best = FastestClear(Stats.Runs(db), run, key)
 	local rows = {}
-	for _, id in ipairs(Route(db)) do
+	for _, id in ipairs(Route(db, key)) do
 		local mine, theirs = Run.Killed(run, id), best and Run.Killed(best, id)
 		local row = {
-			name = Short(id), this = ns.Duration(mine and mine.at), best = ns.Duration(theirs and theirs.at),
+			name = Short(id, nil, db), this = ns.Duration(mine and mine.at), best = ns.Duration(theirs and theirs.at),
 			thisValue = mine and mine.at, bestValue = theirs and theirs.at,
 		}
 		if mine and theirs then
@@ -311,7 +316,7 @@ local function ByValue(a, b)
 end
 
 -- What a source row opens to: bosses, mobs or one profession's materials.
-local function Expand(s, key)
+local function Expand(s, key, order)
 	local list = {}
 	if key == "boss" then
 		local seen = {}
@@ -325,7 +330,7 @@ local function Expand(s, key)
 				}
 			end
 		end
-		for _, id in ipairs(Data.order) do
+		for _, id in ipairs(order) do
 			Add(id)
 		end
 		for id in pairs(s.bosses) do
@@ -356,7 +361,7 @@ end
 -- { key, label, colourKey, share, pct, gold, vendor, perRun, perHour, count, each,
 -- eachLabel, expand }. `known` is the professions the character has used
 -- (db.profs[char]); others show only when they hold something.
-local function SourceRows(s, known)
+local function SourceRows(s, known, order)
 	local rows = {}
 	for _, row in ipairs(Stats.Rows(s.buckets, s.market, known)) do
 		local gathering = Data.Gathering(row.key)
@@ -367,7 +372,7 @@ local function SourceRows(s, known)
 			perRun = Money(s.runs > 0 and row.market / s.runs or nil), perHour = Money(Rate(row.market, s.elapsed)),
 			count = tostring(row.count), each = Money(row.each),
 			eachLabel = gathering and ("per " .. gathering.unit) or EACH[row.key],
-			expand = Expand(s, row.key),
+			expand = Expand(s, row.key, order),
 		}
 	end
 	local total = {
@@ -413,7 +418,7 @@ function View.Overview(db, now, sessionID, known)
 		},
 		topItems = TopItems(s, 3),
 	}
-	v.sources, v.total = SourceRows(s, known)
+	v.sources, v.total = SourceRows(s, known, Data.Get(Run.Focus(db), db).order)
 	if s.runs >= 2 then
 		local pace = Lockout.Pace(db, Scope(sessionID), now)
 		v.pace = {
@@ -585,23 +590,26 @@ end
 -- cycle / waited (text) and cycleValue / timeValue (seconds, nil when unknown) },
 -- killTimes (the latest run against the fastest clear, see VsBest) and chart.
 function View.Runs(db, now, sessionID)
-	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db)
+	local focus = Run.Focus(db)
+	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db, focus)
 	local v = { columns = {}, rows = {}, chart = Chart(db, runs), empty = #runs == 0 or nil }
 	v.killTimes = #runs > 0 and VsBest(db, runs[#runs]) or nil
 	for i, id in ipairs(route) do
-		v.columns[i] = Short(id)
+		v.columns[i] = Short(id, nil, db)
 	end
 	local pace = Lockout.Pace(db, Scope(sessionID), now)
-	local fastest = FastestClear(runs)
+	local fastest = FastestClear(runs, nil, focus)
 	local stamp = sessionID == "all" and "%b %d %H:%M" or "%H:%M"
 	for i, run in ipairs(runs) do
-		local splits = {}
+		-- A run from another dungeon has no place in these columns.
+		local splits, here = {}, Run.Dungeon(run) == focus
 		for j, id in ipairs(route) do
-			local kill = Run.Killed(run, id)
+			local kill = here and Run.Killed(run, id)
 			splits[j] = ns.Duration(kill and kill.at)
 		end
 		v.rows[i] = {
 			id = run.id, number = "#" .. i, char = run.char, started = Date(stamp, run.startAt),
+			dungeon = Data.Name(Run.Dungeon(run), db), elsewhere = not here or nil,
 			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
 			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
 			best = run == fastest, open = run == db.open,
@@ -626,7 +634,7 @@ function View.Records(db, now)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true, rows = {}, fights = {} }
 	end
-	local r = Stats.Records(db, now)
+	local r = Stats.Records(db, now, Run.Focus(db))
 	local b, clear, rich, drop, skins = r.bestSession, r.fastestClear, r.richestRun, r.bestDrop, r.mostSkins
 	local lucky = r.luckiestRun
 	local v = {
@@ -636,7 +644,8 @@ function View.Records(db, now)
 				sub = b and BestSessionSub(db, b, now) or "Needs 30 minutes and 3 runs",
 			},
 			{
-				key = "fastestClear", label = "Fastest clear", value = ns.Duration(clear and clear.time),
+				key = "fastestClear", label = "Fastest clear (" .. Data.Name(Run.Focus(db), db) .. ")",
+				value = ns.Duration(clear and clear.time),
 				sub = clear and clear.char,
 			},
 			{ key = "richestRun", label = "Richest run", value = Money(rich and rich.gold), sub = rich and rich.char },
@@ -653,7 +662,7 @@ function View.Records(db, now)
 	}
 	for _, id in ipairs(Route(db)) do
 		local f = r.fastestFight[id]
-		v.fights[#v.fights + 1] = { name = Short(id), value = ns.Duration(f and f.fight), sub = f and f.char }
+		v.fights[#v.fights + 1] = { name = Short(id, nil, db), value = ns.Duration(f and f.fight), sub = f and f.char }
 	end
 	return v
 end
@@ -718,7 +727,7 @@ function View.Career(db, now)
 		bossCount = bossCount + 1
 	end
 	local v = {
-		title = "Maraudon career",
+		title = "Career",
 		gold = Money(c.gold), est = c.gold > c.vendor or nil,
 		since = c.firstAt and Date("%b %d", c.firstAt) or "-",
 		sub = ns.Count(c.runs, "run") .. " - " .. ns.Count(c.sessions, "session") .. " - "
@@ -734,7 +743,7 @@ function View.Career(db, now)
 
 	-- Bosses in the order a clear meets them, then any the data does not know.
 	local order, listed = {}, {}
-	for _, id in ipairs(Data.order) do
+	for _, id in ipairs(Data.Get(Run.Focus(db), db).order) do
 		if c.bosses[id] then
 			order[#order + 1], listed[id] = id, true
 		end
@@ -756,7 +765,7 @@ function View.Career(db, now)
 			tip[#tip + 1] = { "Time spent fighting", Hours(boss.sumFight) }
 		end
 		v.bosses[#v.bosses + 1] = {
-			id = id, name = Data.bosses[id] or boss.name or ("Boss #" .. tostring(id)),
+			id = id, name = Data.BossName(id, Run.Focus(db), db, boss.name),
 			value = Thousands(boss.kills), sub = (nextAt - boss.kills) .. " to " .. nextAt,
 			share = boss.kills / nextAt, tip = tip,
 		}
@@ -817,9 +826,9 @@ function View.Career(db, now)
 		v.bestDrop = { name = best.name, q = best.q, value = Money(best.w) }
 	end
 
-	local hunt = Data.hunt
+	local hunt = Data.Get(Run.Focus(db), db).hunt
 	if hunt then
-		local bossName = Short(hunt.boss)
+		local bossName = Short(hunt.boss, nil, db)
 		local found = c.hunt.found
 		v.hunt = { name = hunt.name, q = Career.EPIC, found = found and true or nil }
 		if found then
@@ -840,7 +849,7 @@ end
 function View.ShareLine(db, now, sessionID)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	local parts = {
-		"MaraFarmer: " .. (s.marketPerHour and ns.Gold(s.marketPerHour) or "-") .. "/hr over "
+		ns.TITLE .. ": " .. (s.marketPerHour and ns.Gold(s.marketPerHour) or "-") .. "/hr over "
 			.. ns.Duration(s.elapsed),
 		ns.Count(s.runs, "run"),
 	}

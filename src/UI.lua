@@ -51,7 +51,7 @@ local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
-local TRASH = "Interface\\AddOns\\MaraFarmer\\media\\trash" -- made by scripts/make_icons.py
+local TRASH = "Interface\\AddOns\\" .. ns.name .. "\\media\\trash" -- made by scripts/make_icons.py
 local COLOUR = { colour = true }
 -- Legend words: the source labels (Stats.LABELS), shortened where they would crowd 250 px.
 local LEGEND = setmetatable({ herb = "Herbs", coin = "Coin" }, { __index = ns.Stats.LABELS })
@@ -442,7 +442,7 @@ local function BuildHeader()
 		local split = ns.Junk.Check()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Destroy one grey", 1, 1, 1)
-		GameTooltip:AddLine("One per click, from the greys you looted in Maraudon worth under the limit."
+		GameTooltip:AddLine("One per click, from the greys you looted in a dungeon worth under the limit."
 			.. " It cannot be undone.", nil, nil, nil, true)
 		GameTooltip:AddLine(split.can .. " can go, " .. #split.kept .. " kept by the limit.", 1, 0.82, 0)
 		GameTooltip:Show()
@@ -1352,7 +1352,7 @@ local function CheckMilestones(now)
 	for _, passed in ipairs(ns.Career.Passed(db.career.milestones, c)) do
 		local label = View.MilestoneLabel(passed.key, passed.level)
 		ns.Debug("milestone", passed.key, passed.level)
-		ns.Print("Milestone: " .. label .. " in Maraudon!")
+		ns.Print("Milestone: " .. label .. "!")
 		ns.Sound.Play("milestone")
 	end
 end
