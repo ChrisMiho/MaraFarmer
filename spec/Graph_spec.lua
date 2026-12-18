@@ -158,6 +158,154 @@ describe("Graph", function()
 		assert.is_nil(model.avg)
 	end)
 
+	describe("scale and highlights", function()
+		local G = 10000 -- one gold in copper
+
+		local function session(coins)
+			for i, coin in ipairs(coins) do
+				run(MONDAY + i * 300, coin)
+			end
+			return Graph.Points(db, MONDAY + DAY, { session = 1 })
+		end
+
+		it("pads the scale and never goes below 0", function()
+			local model = session({ 5 * G, 10 * G, 8 * G })
+			assert.is_false(model.capped)
+			assert.is_near(math.max(0, 5 * G - 0.12 * 5 * G), model.lo, 0.001)
+			assert.is_near(10 * G + 0.12 * 5 * G, model.hi, 0.001)
+			assert.equal(2, model.best)
+
+			model = session({ 100, 300, 200 })
+			assert.equal(0, model.lo)
+		end)
+
+		it("does not break on flat values", function()
+			local model = session({ 8 * G, 8 * G, 8 * G })
+			assert.is_true(model.hi > model.lo)
+			assert.is_true(model.lo == model.lo and model.hi == model.hi)
+			db = { runs = {} }
+			model = session({ 1, 1 })
+			assert.is_true(model.hi > model.lo)
+			assert.equal(0, model.lo)
+		end)
+
+		it("handles no avg: scale from the points, no cap, no spikes", function()
+			Run.Enter(db, MONDAY, "Me", false)
+			Run.Money(db, MONDAY + 10, 5 * G, false)
+			local model = Graph.Points(db, MONDAY + 20, {})
+			assert.is_nil(model.avg)
+			assert.is_false(model.capped)
+			assert.is_true(model.hi > model.lo)
+			assert.is_false(model.points[1].spike)
+			assert.is_false(model.points[1].over)
+		end)
+
+		it("gives no scale for no points", function()
+			local model = Graph.Points(db, MONDAY, {})
+			assert.is_nil(model.lo)
+			assert.is_nil(model.hi)
+		end)
+
+		it("caps an outlier", function()
+			local coins = {}
+			for i = 1, 11 do
+				coins[i] = (5 + i) * G
+			end
+			local model = session(coins)
+			assert.is_false(model.capped)
+
+			db = { runs = {} }
+			coins[12] = 31 * G
+			model = session(coins)
+			assert.is_true(model.capped)
+			local sorted = {}
+			for i, c in ipairs(coins) do
+				sorted[i] = c
+			end
+			table.sort(sorted)
+			local cap = math.max(1.6 * sorted[math.floor(11 * 0.75) + 1], 1.3 * model.avg)
+			local lo = 6 * G
+			assert.is_near(cap + 0.12 * (cap - lo), model.hi, 0.001)
+			assert.is_true(model.points[12].over)
+			assert.is_false(model.points[11].over)
+			assert.equal(31 * G, model.points[12].value)
+			assert.equal(12, model.best)
+		end)
+
+		it("makes spikes wait for three closed runs", function()
+			local model = session({ 5 * G, 20 * G })
+			assert.is_false(model.points[1].spike)
+			assert.is_false(model.points[2].spike)
+
+			db = { runs = {} }
+			model = session({ 5 * G, 5 * G, 5 * G, 20 * G })
+			assert.is_true(model.points[4].spike)
+			assert.is_false(model.points[1].spike)
+		end)
+
+		it("flags an epic", function()
+			run(MONDAY, 5 * G)
+			Run.Enter(db, MONDAY + 600, "Me", false)
+			Run.Loot(db, MONDAY + 610, { id = 7, name = "Shiny", quality = 4, count = 1, value = 100 })
+			Run.Leave(db, MONDAY + 700)
+			Run.Finish(db)
+			local model = Graph.Points(db, MONDAY + DAY, { session = 1 })
+			assert.is_false(model.points[1].epic)
+			assert.is_true(model.points[2].epic)
+		end)
+
+		it("lists the best drops by worth", function()
+			local r = run(MONDAY, 5 * G)
+			r.loot = {}
+			local worths = { 4 * G, 3 * G, 2 * G, 15000, 1 * G }
+			for i, w in ipairs(worths) do
+				r.loot[i] = { name = "Item" .. i, q = 3, n = 1, v = w, w = w, wt = w }
+			end
+			r.loot[99] = { name = "Grey", q = 0, n = 5, v = 10, w = 10, wt = 50 }
+			local model = Graph.Points(db, MONDAY + DAY, { session = 1 })
+			local drops = model.points[1].drops
+			assert.equal(4, #drops)
+			assert.equal(4 * G, drops[1].worth)
+			assert.equal("Item2", drops[2].name)
+			assert.equal(15000, drops[4].worth)
+			assert.equal(3, drops[1].q)
+			assert.is_false(model.points[1].epic)
+		end)
+
+		it("merges a drop across the runs of a group", function()
+			for i = 0, 24 do
+				run(MONDAY + i * 600, 100)
+			end
+			for i = 1, 2 do
+				db.runs[i].loot = { [20] = { name = "Blue", q = 3, n = 1, v = 100, w = 100, wt = 100 } }
+			end
+			local model = Graph.Points(db, MONDAY + DAY, { session = 1 })
+			assert.equal("hour", model.unit)
+			local drops = model.points[1].drops
+			assert.equal(1, #drops)
+			assert.equal(20, drops[1].id)
+			assert.equal(2, drops[1].n)
+			assert.equal(200, drops[1].worth)
+		end)
+
+		it("falls back to items on old runs without loot", function()
+			local r = run(MONDAY, 5 * G)
+			r.loot = nil
+			r.items = { { id = 5, name = "Old", quality = 4, count = 2, value = 100, ah = 300 } }
+			local model = Graph.Points(db, MONDAY + DAY, { session = 1 })
+			local drops = model.points[1].drops
+			assert.equal(1, #drops)
+			assert.equal(600, drops[1].worth)
+			assert.equal(2, drops[1].n)
+			assert.is_true(model.points[1].epic)
+
+			r.items = nil
+			model = Graph.Points(db, MONDAY + DAY, { session = 1 })
+			assert.equal(0, #model.points[1].drops)
+			assert.is_false(model.points[1].epic)
+		end)
+	end)
+
 	describe("Monday", function()
 		local function at(day, hour)
 			return os.time({ year = 2026, month = 1, day = day, hour = hour, min = 30 })

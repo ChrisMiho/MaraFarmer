@@ -21,6 +21,15 @@ local Run, Stats = ns.Run, ns.Stats
 Graph.MAX_POINTS = 20
 Graph.PANEL_RUNS = 12
 
+Graph.SPIKE = 1.5         -- a point this many times the average is a spike...
+Graph.SPIKE_MIN_RUNS = 3  -- ...once the average holds this many closed runs
+Graph.PAD = 0.12          -- breathing room above and below the data, of its range
+Graph.CAP_PCT = 0.75      -- the top is capped from this percentile of the points...
+Graph.CAP_MULT = 1.6      -- ...times this...
+Graph.CAP_AVG = 1.3       -- ...or the average times this, whichever is more
+Graph.MAX_DROPS = 4
+Graph.EPIC = 4            -- item quality that flags a point
+
 -- WoW has `date` and `time`; the tests run under plain Lua, which has os.*.
 local D = date or os.date
 local Time = time or os.time
@@ -72,10 +81,121 @@ local function Group(runs, unit, open)
 	return points
 end
 
+-- The run's drops worth listing as { [id or name] = { id, name, q, n, worth } }. Runs
+-- before per-item loot was saved only have `items`.
+local function RunDrops(run, into)
+	local function add(id, name, q, n, worth)
+		local key = id or name
+		local drop = into[key]
+		if not drop then
+			drop = { id = id, name = name, q = q, n = 0, worth = 0 }
+			into[key] = drop
+		end
+		drop.n = drop.n + n
+		drop.worth = drop.worth + worth
+		drop.q = math.max(drop.q, q)
+	end
+	if run.loot then
+		for id, e in pairs(run.loot) do
+			local q, wt = e.q or 1, e.wt or 0
+			if q >= Run.KEEP_QUALITY or wt >= Run.KEEP_WORTH then
+				add(id, e.name, q, e.n or 1, wt)
+			end
+		end
+	else
+		for _, item in ipairs(run.items or {}) do
+			local count = item.count or 1
+			add(item.id, item.name, item.quality or 1, count,
+				math.max(item.value or 0, item.ah or 0) * count)
+		end
+	end
+end
+
+local function ByWorth(a, b)
+	if a.worth ~= b.worth then
+		return a.worth > b.worth
+	end
+	return tostring(a.name) < tostring(b.name)
+end
+
+-- Sets `drops` and `epic` on every point.
+local function Drops(points)
+	for _, point in ipairs(points) do
+		local merged = {}
+		for _, run in ipairs(point.runs) do
+			RunDrops(run, merged)
+		end
+		local list = {}
+		point.epic = false
+		for _, drop in pairs(merged) do
+			list[#list + 1] = drop
+			if drop.q >= Graph.EPIC then
+				point.epic = true
+			end
+		end
+		table.sort(list, ByWorth)
+		for i = Graph.MAX_DROPS + 1, #list do
+			list[i] = nil
+		end
+		point.drops = list
+	end
+end
+
+-- Sets lo, hi, capped, best, and spike / over on the points.
+local function Scale(model)
+	local points = model.points
+	if #points == 0 then
+		return
+	end
+	local values, lo, hi, best = {}, nil, nil, 1
+	for i, point in ipairs(points) do
+		values[i] = point.value
+		lo = lo and math.min(lo, point.value) or point.value
+		hi = hi and math.max(hi, point.value) or point.value
+		if point.value > points[best].value then
+			best = i
+		end
+	end
+	local avg = model.avg
+	model.best = best
+	model.capped = false
+	if avg then
+		table.sort(values)
+		local pct = values[math.floor((#values - 1) * Graph.CAP_PCT) + 1]
+		local cap = math.max(Graph.CAP_MULT * pct, Graph.CAP_AVG * avg)
+		if hi > cap then
+			model.capped = true
+			hi = cap
+		end
+		lo, hi = math.min(lo, avg), math.max(hi, avg)
+		for _, point in ipairs(points) do
+			point.over = model.capped and point.value > cap
+			point.spike = model.avgRuns >= Graph.SPIKE_MIN_RUNS and point.value >= Graph.SPIKE * avg
+		end
+	end
+	local span = hi - lo
+	if span <= 0 then
+		span = math.max(hi, 10000) -- flat: give the line something to sit in
+	end
+	model.lo = math.max(0, lo - Graph.PAD * span)
+	model.hi = hi + Graph.PAD * span
+	for _, point in ipairs(points) do
+		point.over = point.over or false
+		point.spike = point.spike or false
+	end
+end
+
+local function Finish(model)
+	Drops(model.points)
+	Scale(model)
+	return model
+end
+
 -- opts: session (id, or nil for all time), panel (single runs, the last
 -- PANEL_RUNS), all (the panel shows every run).
 -- Returns { unit, avg (copper per closed run, or nil), avgRuns, points = { { key,
--- at, value, n, open, runs, index } } }; `index` is the run's place in the scope,
+-- at, value, n, open, runs, index, spike, epic, over, drops } }, lo, hi (the scale,
+-- copper), capped, best (index of the highest point) }; `index` is the run's place in the scope,
 -- 1-based, and only set when the unit is "run".
 function Graph.Points(db, _, opts)
 	opts = opts or {}
@@ -103,7 +223,7 @@ function Graph.Points(db, _, opts)
 			end
 			model.points = last
 		end
-		return model
+		return Finish(model)
 	end
 
 	local ladder = opts.session and LADDER_SESSION or LADDER_ALL
@@ -114,5 +234,5 @@ function Graph.Points(db, _, opts)
 			break
 		end
 	end
-	return model
+	return Finish(model)
 end
