@@ -1544,7 +1544,8 @@ local function Share()
 	end
 end
 
-local function NewSession()
+-- Also the glance panel's flag button.
+function Window.NewSession()
 	ns.Tracker.NewSession()
 	selected = View.DefaultSession(ns.db)
 	Sessions(ns.db, ns.Now(), true)
@@ -1565,7 +1566,7 @@ local function BuildFooter()
 		ns.Settings.Toggle()
 	end)
 	settings:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(GRIP + 6), 6) -- clear of the resize grip
-	local new = FlatButton(frame, "Start new session", 112, NewSession,
+	local new = FlatButton(frame, "Start new session", 112, Window.NewSession,
 		"Ends this session. Your next run starts a new one; nothing is deleted.")
 	new:SetPoint("RIGHT", settings, "LEFT", -6, 0)
 	local share = FlatButton(frame, "Share to chat", 90, Share,

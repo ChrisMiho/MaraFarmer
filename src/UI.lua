@@ -1,8 +1,8 @@
 local _, ns = ...
 
--- The glance panel: four lines and a graph, about 250 px wide, that stay on screen while farming.
+-- The glance panel: four lines and a graph, about 270 px wide, that stay on screen while farming.
 --   1. crest, "RUN n" (the crest is the brand), five instance-cap pips, the run timer (a
---      tick once cleared) and three icon buttons. A pip is filled for each instance entered
+--      tick once cleared) and four icon buttons. A pip is filled for each instance entered
 --      this hour; the oldest drains from the top as its hour runs out, and hovering the pips
 --      lists them. Under the header the 2 px rule is a 12:00 rhythm bar while a run is open:
 --      it fills over one slot of the cap (Lockout.RHYTHM) up to a tick at its right end.
@@ -35,7 +35,7 @@ local Run, View, Theme, Anim, Stats, Lockout = ns.Run, ns.View, ns.Theme, ns.Ani
 local UI = {}
 ns.UI = UI
 
-local WIDTH, PAD, HEADER = 250, 9, 22
+local WIDTH, PAD, HEADER = 268, 9, 22
 local INNER = WIDTH - PAD * 2      -- the bar's width
 local ICON, BAR_HEIGHT = 14, 7
 local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with only the rate
@@ -52,8 +52,10 @@ local WHITE = "Interface\\Buttons\\WHITE8X8"
 local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 local TRASH = "Interface\\AddOns\\" .. ns.name .. "\\media\\trash" -- made by scripts/make_icons.py
+local FLAG = "Interface\\AddOns\\" .. ns.name .. "\\media\\flag"   -- likewise
+local ARM_TIME = 3                 -- seconds the new-session flag waits for its second click
 local COLOUR = { colour = true }
--- Legend words: the source labels (Stats.LABELS), shortened where they would crowd 250 px.
+-- Legend words: the source labels (Stats.LABELS), shortened where they would crowd the panel.
 local LEGEND = setmetatable({ herb = "Herbs", coin = "Coin" }, { __index = ns.Stats.LABELS })
 -- Used when the client has no ITEM_QUALITY_COLORS.
 local QUALITY = {
@@ -183,6 +185,7 @@ local function IconButton(texture, tip, onClick)
 	icon:SetAllPoints()
 	icon:SetTexture(texture)
 	icon:SetAlpha(0.7)
+	button.icon = icon
 	button:SetScript("OnClick", function()
 		ns.Protect(onClick)
 	end)
@@ -275,6 +278,7 @@ local function ApplyMouse()
 	frame:EnableMouse(on)
 	w.bar:EnableMouse(on)
 	w.reset:EnableMouse(on)
+	w.newSession:EnableMouse(on)
 	w.trash:EnableMouse(on)
 	w.window:EnableMouse(on)
 	w.pips:EnableMouse(on)
@@ -284,13 +288,13 @@ local function ApplyMouse()
 end
 
 -- The trash can shows only when turned on; the timer sits left of whichever of it
--- and the reset button is the last icon.
+-- and the new-session flag is the last icon.
 local function PlaceTrash()
 	local on = ns.db.hud.trash and true or false
 	w.trash:SetShown(on)
 	if w.timer then
 		w.timer:ClearAllPoints()
-		w.timer:SetPoint("RIGHT", on and w.trash or w.reset, "LEFT", -8, 0)
+		w.timer:SetPoint("RIGHT", on and w.trash or w.newSession, "LEFT", -8, 0)
 	end
 end
 
@@ -432,12 +436,54 @@ local function BuildHeader()
 			ns.Tracker.ResetInstance()
 		end)
 	w.reset:SetPoint("RIGHT", w.window, "LEFT", -4, 0)
+	-- The new-session flag, the window's "Start new session": the first click arms it
+	-- (lit, and the tooltip says so), a second within ARM_TIME seconds ends the session,
+	-- so a stray click mid-farm does nothing.
+	local armedUntil = 0
+	local function Arm(on)
+		local flag = w.newSession
+		armedUntil = on and GetTime() + ARM_TIME or 0
+		if on then
+			flag.icon:SetVertexColor(AMBER[1], AMBER[2], AMBER[3])
+		else
+			flag.icon:SetVertexColor(1, 1, 1)
+		end
+		if GameTooltip:IsOwned(flag) then
+			flag:GetScript("OnEnter")(flag) -- the tooltip follows
+		end
+	end
+	w.newSession = IconButton(FLAG, "", function()
+		if GetTime() < armedUntil then
+			Arm(false)
+			ns.Window.NewSession()
+			return
+		end
+		Arm(true)
+		local this = armedUntil
+		ns.After(ARM_TIME, function()
+			if armedUntil == this then
+				Arm(false)
+			end
+		end)
+	end)
+	w.newSession:SetPoint("RIGHT", w.reset, "LEFT", -4, 0)
+	w.newSession:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		if GetTime() < armedUntil then
+			GameTooltip:SetText("Click again to start a new session", 1, 0.82, 0)
+		else
+			GameTooltip:SetText("Start new session", 1, 1, 1)
+			GameTooltip:AddLine("Ends this session; your next run starts a new one. Nothing is deleted."
+				.. " Click twice: once to arm, again to confirm.", nil, nil, nil, true)
+		end
+		GameTooltip:Show()
+	end)
 	-- The trash can, shown only when turned on in settings (db.hud.trash): one click
 	-- destroys one grey, under the same rules as the settings' button (src/Junk.lua).
 	w.trash = IconButton(TRASH, "", function()
 		ns.Junk.DestroyNext()
 	end)
-	w.trash:SetPoint("RIGHT", w.reset, "LEFT", -4, 0)
+	w.trash:SetPoint("RIGHT", w.newSession, "LEFT", -4, 0)
 	w.trash:HookScript("OnEnter", function(self)
 		local split = ns.Junk.Check()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")

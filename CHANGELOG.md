@@ -5,6 +5,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- **New session from the glance panel.** A gold flag in the panel's top row does what
+  the window's "Start new session" does. Click it once to arm it (it turns amber),
+  then again within 3 seconds, so a stray click mid-farm does nothing. The panel is
+  a little wider to fit it.
 - Any dungeon, any farm. A run now starts in every 5-man dungeon, WoW: Forever's own
   included, not only Maraudon; each run remembers its dungeon.
   - **Per-dungeon routes.** Each dungeon has its own route in Settings > Route, which
