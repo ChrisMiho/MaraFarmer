@@ -26,5 +26,6 @@ function _G.LoadModel()
 	LoadAddonFile("src/Theme.lua", ns)
 	LoadAddonFile("src/View.lua", ns)
 	LoadAddonFile("src/Card.lua", ns)
+	LoadAddonFile("src/Ribbon.lua", ns)
 	return ns
 end

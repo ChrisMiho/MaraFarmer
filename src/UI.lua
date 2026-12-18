@@ -24,6 +24,9 @@ local _, ns = ...
 -- in a loot window and fills as its items and coin arrive (src/Card.lua sorts the rows);
 -- a line along its bottom drains over db.hud.cardTime, hovering holds it, then it fades
 -- and the stack closes up. Both obey the "Drop cards" switch (db.hud.toasts).
+-- Ribbons (UI.Ribbon, queued by src/Ribbon.lua) are a band across the rate and run lines
+-- for a rare moment, opened and faded from the once-a-second tick; "Ribbons" switch
+-- (db.hud.ribbons).
 -- Everything shown comes from View.Panel (src/View.lua), which is tested; this file only
 -- places text and textures, so it is proven in game only. Colours come from the active
 -- theme (src/Theme.lua) and are read-only there. Motion goes through src/Anim.lua, which
@@ -38,6 +41,7 @@ local _, ns = ...
 -- its point count or the switch changed (last.graphKey); every other draw is instant.
 
 local Run, View, Theme, Anim, Stats, Lockout, Card = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats, ns.Lockout, ns.Card
+local Ribbon = ns.Ribbon
 
 local UI = {}
 ns.UI = UI
@@ -54,6 +58,7 @@ local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local CARD_GAP, CARD_HEAD, CARD_ROW, CARD_LINE = 6, 22, 16, 2 -- boss card: gap, header, row, drain line
 local ROW_SLIDE, ROW_STAGGER, ROW_DX = 0.3, 0.38, 10 -- a row slides in from ROW_DX px right
+local RIBBON, RIBBON_IN = 30, 0.25                 -- a ribbon: height, and seconds it takes to open
 local CARD_FADE = 0.4                                 -- seconds a card takes to fade out
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
 local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
@@ -83,6 +88,7 @@ local toastToken = 0
 local cards = {}                   -- the boss cards up, newest first
 local cardPool, rowPool = {}, {}   -- card and row frames not in use
 local PaintCard                    -- colours a boss card (defined with the cards)
+local ribbons = {}                 -- the ribbon queue (src/Ribbon.lua)
 local pending                      -- a coalesced rebuild is waiting
 local Redraw                       -- rebuilds and draws the panel now (defined with the frame)
 
@@ -800,6 +806,119 @@ local function BuildToast()
 	w.toast = toast
 end
 
+-- The ribbon (src/Ribbon.lua queues them): a dark band across the rate and run lines
+-- with a rule above and below. It is built on the first one shown.
+local function BuildRibbon()
+	local band = CreateFrame("Frame", nil, frame)
+	band:SetFrameLevel(frame:GetFrameLevel() + 20)
+	band:SetHeight(RIBBON)
+	band:SetPoint("LEFT", frame, "LEFT", 0, 0)
+	band:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
+	band:SetPoint("TOP", w.body, "TOP", 0, -12)
+	band.bg = Solid(band, "BACKGROUND")
+	band.bg:SetAllPoints()
+	band.bg:SetColorTexture(0, 0, 0, 0.9)
+	band.top, band.bottom = Solid(band, "BORDER"), Solid(band, "BORDER")
+	band.top:SetPoint("TOPLEFT")
+	band.top:SetPoint("TOPRIGHT")
+	band.top:SetHeight(1)
+	band.bottom:SetPoint("BOTTOMLEFT")
+	band.bottom:SetPoint("BOTTOMRIGHT")
+	band.bottom:SetHeight(1)
+	band.text = Text(band, 13, "CENTER")
+	band.text:SetPoint("CENTER")
+	band:Hide()
+	pcall(function()
+		local g = band:CreateAnimationGroup()
+		local fade = g:CreateAnimation("Alpha")
+		fade:SetFromAlpha(0)
+		fade:SetToAlpha(1)
+		fade:SetDuration(RIBBON_IN)
+		local grow = g:CreateAnimation("Scale")
+		grow:SetScaleFrom(1, 0.01)
+		grow:SetScaleTo(1, 1)
+		grow:SetDuration(RIBBON_IN)
+		grow:SetSmoothing("OUT")
+		band.open = g
+	end)
+	pcall(function()
+		local g = band:CreateAnimationGroup()
+		local fade = g:CreateAnimation("Alpha")
+		fade:SetFromAlpha(1)
+		fade:SetToAlpha(0)
+		fade:SetDuration(Ribbon.FADE)
+		g:SetToFinalAlpha(true)
+		g:SetScript("OnFinished", function()
+			band:Hide()
+		end)
+		band.close = g
+	end)
+	w.ribbon = band
+end
+
+local function PaintRibbon()
+	local band = w.ribbon
+	if not band then
+		return
+	end
+	Fill(band.top, theme.accent)
+	Fill(band.bottom, theme.accent)
+	Ink(band.text, theme.text)
+end
+
+-- Shows one ribbon: opens, sweeps the shine, and the "big" ones ring the cha-ching.
+local function ShowRibbon(r)
+	if not w.ribbon then
+		BuildRibbon()
+		PaintRibbon()
+	end
+	local band = w.ribbon
+	local text = string.upper(r.text or "")
+	if r.detail then
+		text = text .. Code(theme.muted) .. " \194\183 " .. r.detail .. "|r"
+	end
+	band.text:SetText(text)
+	if band.close and band.close:IsPlaying() then
+		band.close:Stop()
+	end
+	band:SetAlpha(1)
+	band:Show()
+	if not Anim.Reduced() then
+		if band.open then
+			if band.open:IsPlaying() then
+				band.open:Stop()
+			end
+			band.open:Play()
+		end
+		if w.bar and w.bar:IsShown() then
+			Play(w.shine, w.shineAnim)
+		end
+	end
+	if r.big and ns.db.sounds.on then
+		ns.Sound.Play("chaching")
+	end
+end
+
+-- From the once-a-second tick (and when a ribbon is pushed): fades the showing ribbon
+-- once its hold is over, and shows the next one when it has gone.
+local function RibbonStep(now)
+	local band = w.ribbon
+	local cur = ribbons.showing
+	if band and band:IsShown() and cur and now >= cur.shownAt + (cur.r.hold or 3) then
+		if band.close and not Anim.Reduced() then
+			if not band.close:IsPlaying() then
+				band.close:Play()
+			end
+		else
+			band:Hide()
+		end
+	end
+	local r = Ribbon.Next(ribbons, now)
+	if r then
+		ShowRibbon(r)
+	end
+end
+
 --------------------------------------------------------------------------
 -- Painting (theme colours) and drawing (the model)
 --------------------------------------------------------------------------
@@ -827,6 +946,7 @@ local function Paint()
 	shown:Show()
 	hidden:Hide()
 
+	PaintRibbon()
 	Ink(w.title, theme.muted)
 	Ink(w.rate, theme.text)
 	Ink(w.per, theme.muted)
@@ -1801,6 +1921,9 @@ local function PlayLanding(moment)
 	if w.chart and w.graph and w.graph:IsShown() then
 		w.chart:Land(moment.tier, LANDING_TEXT[moment.tier](moment))
 	end
+	if moment.tier == 3 then
+		UI.Ribbon({ text = "RICHEST RUN", detail = "was " .. Money(moment.was or 0), hold = 4, big = true })
+	end
 end
 
 -- Builds the panel's model and the graph's (the slow part: the stats run each time)
@@ -1855,6 +1978,7 @@ end
 
 local function Tick(elapsed)
 	local now = ns.Now()
+	RibbonStep(now)
 	local nextAt = model and model.lockout and model.lockout.nextAt
 	if Run.CloseStale(ns.db, now) then
 		elapsed.full = 0
@@ -1959,6 +2083,16 @@ function UI.ApplyTheme()
 	if frame:IsShown() then
 		Anim.FadeIn(frame, 0.3, 0)
 	end
+end
+
+-- Queues a ribbon: { text, detail, hold, big }. Dropped (not kept for later) while
+-- "Ribbons" is off or the panel is not showing.
+function UI.Ribbon(r)
+	if ns.db.hud.ribbons == false or not frame or not frame:IsShown() then
+		return
+	end
+	Ribbon.Push(ribbons, r)
+	RibbonStep(ns.Now())
 end
 
 function UI.Show()
