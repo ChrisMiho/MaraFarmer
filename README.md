@@ -28,7 +28,7 @@ number yet.
 | Command | |
 |---|---|
 | `/mf` | Show or hide the tracker panel (drag it to move it) |
-| `/mf full`, `/mf history` | Open the window: four tabs for a session or all time (also the panel's window button) |
+| `/mf full`, `/mf history` | Open the window: five tabs for a session or all time, Career for everything farmed (also the panel's window button) |
 | `/mf reset` | Reset the instance, from outside Maraudon (also the panel's reset button) |
 | `/mf new` | End this session; the next run starts a fresh one (the window's Start new session button) |
 | `/mf stats`, `/mf session` | All-time numbers, or this session's |

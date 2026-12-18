@@ -22,6 +22,7 @@ local _, ns = ...
 -- db.sessions  [id] = { startAt, endAt }: endAt is set when a session is over, so
 --              the time after its last run (vendor, bank alt) is still counted
 -- db.lastAt    when anything was last recorded
+-- db.career    { milestones = { [key] = last round number cheered } } (src/Career.lua)
 --
 -- A run: id, session, char, startAt, endAt, exitAt, lastEntryAt, lastAt, inside,
 -- entries, kills = { { id, name, at, fight } } (at = seconds after startAt),

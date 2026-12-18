@@ -25,6 +25,7 @@ Sound.kits = {
 	coin = 120,     -- LOOT_WINDOW_COIN_SOUND
 	chaching = 878, -- IG_QUEST_LIST_COMPLETE
 	epic = 31578,   -- UI_EPICLOOT_TOAST
+	milestone = 888, -- LEVEL_UP: a Career milestone passed
 }
 
 Sound.EPIC = 4 -- item quality

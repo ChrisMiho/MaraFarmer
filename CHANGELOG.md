@@ -36,6 +36,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
   hour. Only professions you use are listed. Gathered materials are tallied by name.
 - Themes: Auto follows your faction, or pick Maraudon Crystal, Horde or Alliance. Settings
   also hold animations, lock the panel, click-through and drop cards.
+- A Career tab in the window: everything you have farmed, all time. Boss kills per boss
+  (hover one for its first kill and time spent fighting it), extra mob corpses looted,
+  your farming time split into clearing, inside after the last boss and outside, loot by
+  quality, your best drop, the hunt for the Blade of Eternal Darkness, and the next round
+  numbers ahead (runs, hours, gold, blues). Passing one prints a line in chat and plays
+  the level-up sound. The session picker dims on Records and Career, which always cover
+  all time.
+- Records: "Luckiest run" (the most blues in one run) takes the Lifetime card's place,
+  which moved to Career.
 - Reports in chat: `/mf stats`, `/mf session`, `/mf runs`, `/mf bosses`, `/mf mobs`,
   `/mf loot`. `/mf reset` resets the instance, like the panel's reset button.
 - `/mf route` sets which bosses make a full clear (Gizlock, Rotgrip and Princess

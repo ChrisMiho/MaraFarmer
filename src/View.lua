@@ -514,6 +514,11 @@ local MILESTONE = {
 	blues = function(n) return Many(n, "blue") end,
 }
 
+-- A milestone as the player reads it: "25 runs", "10 hours", "250g", "100 blues".
+function View.MilestoneLabel(key, n)
+	return MILESTONE[key](n)
+end
+
 -- The Career tab: { empty, title, gold, est, since, sub, tiles = { label, value, sub },
 -- bosses = { id, name, value, sub, share, tip = { pairs } }, extras = { text },
 -- time = { total, segments = { key, label, value, share }, extras = { text } },

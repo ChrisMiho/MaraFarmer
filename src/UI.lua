@@ -300,7 +300,7 @@ local function BuildHeader()
 	end)
 	w.settings:SetPoint("RIGHT", w.header, "RIGHT", -6, 0)
 	w.window = IconButton("Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
-		"Open the window: sources, loot, runs and records", function()
+		"Open the window: sources, loot, runs, records and career", function()
 			ns.Window.Toggle()
 		end)
 	w.window:SetPoint("RIGHT", w.settings, "LEFT", -4, 0)
@@ -975,6 +975,24 @@ UI.Kit = {
 -- The frame
 --------------------------------------------------------------------------
 
+-- Cheers for each Career milestone passed (src/Career.lua): a chat line, and the
+-- level-up sound when sounds are on. Checked with the panel's slow rebuild.
+local function CheckMilestones(now)
+	local db = ns.db
+	if type(db.runs) ~= "table" then
+		return
+	end
+	db.career = db.career or {}
+	db.career.milestones = db.career.milestones or {}
+	local c = ns.Career.Compute(db, now, { quick = true })
+	for _, passed in ipairs(ns.Career.Passed(db.career.milestones, c)) do
+		local label = View.MilestoneLabel(passed.key, passed.level)
+		ns.Debug("milestone", passed.key, passed.level)
+		ns.Print("Milestone: " .. label .. " in Maraudon!")
+		ns.Sound.Play("milestone")
+	end
+end
+
 local function Tick(elapsed)
 	local now = ns.Now()
 	if Run.CloseStale(ns.db, now) then
@@ -985,6 +1003,7 @@ local function Tick(elapsed)
 		elapsed.full = 0
 		model = View.Panel(ns.db, now)
 		Draw(model)
+		CheckMilestones(now)
 	else
 		local run = ns.db.open
 		if run and model and model.runID == run.id then
