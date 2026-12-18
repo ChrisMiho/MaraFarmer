@@ -2,7 +2,8 @@ local _, ns = ...
 
 -- The window: four tabs (Overview, Loot, Runs, Records) for the session picked
 -- in the header's dropdown, or all time. Overview answers "where did my gold come
--- from"; Runs holds the kill times and gold per run above the table. Opened from the panel's button,
+-- from" and ends with the gold-per-run graph (src/Chart.lua); Runs holds the kill
+-- times and gold per run above the table. Opened from the panel's button,
 -- /mf full or /mf history; it replaced the old History window.
 --
 -- Everything shown comes from src/View.lua, which is tested; this file only places
@@ -467,10 +468,50 @@ local function TopItems(pane, y, items)
 	return y + 32
 end
 
+-- The gold-per-run graph under the sources: a title, best and average on the
+-- right, then the chart down to the foot of the view. The chart frame is not
+-- pooled, so it is hidden here when there is nothing to draw. It draws in only
+-- when what it shows changes (pane.chartKey, cleared when the tab or the session
+-- is picked); the 0.5 s redraws from loot just repaint it.
+local function RunGraph(pane, db, now, y)
+	pane.chart = pane.chart or ns.Chart.New(pane.content, "full")
+	local g = View.Graph(db, now, selected, false)
+	if g.empty then
+		pane.chart:Clear()
+		pane.chart.frame:Hide()
+		pane.chartKey = nil
+		return y
+	end
+	local title = Get(pane, "ovGraphTitle", Label(9))
+	At(pane, title, 0, y)
+	title:SetText(g.title)
+	Ink(title, theme.accent)
+	local stats = Get(pane, "ovGraphStats", Label(9, "RIGHT"))
+	At(pane, stats, INNER - 260, y)
+	stats:SetWidth(260)
+	local text = "best " .. Code(theme.money.gold) .. g.bestText .. "|r"
+	if g.avgText then
+		text = text .. "  avg " .. g.avgText
+	end
+	stats:SetText(text)
+	Ink(stats, theme.muted)
+	local height = math.max(120, VIEW - (y + 14))
+	At(pane, pane.chart.frame, 0, y + 14)
+	local key = selected .. ":" .. #g.points .. ":" .. g.unit
+	pane.chart:Draw(g, INNER, height, key ~= pane.chartKey)
+	pane.chartKey = key
+	return y + 14 + height + 4
+end
+
 function Draw.overview(pane, db, now)
 	local me = ns.Call(UnitName, "player")
 	local v = View.Overview(db, now, selected, me and db.profs[me])
 	if v.empty then
+		if pane.chart then
+			pane.chart:Clear()
+			pane.chart.frame:Hide()
+			pane.chartKey = nil
+		end
 		return v, 0
 	end
 	local y = OverviewHeader(pane, db, v.header)
@@ -479,6 +520,7 @@ function Draw.overview(pane, db, now)
 	if #v.topItems > 0 then
 		y = TopItems(pane, y, v.topItems)
 	end
+	y = RunGraph(pane, db, now, y)
 	return v, y + 4
 end
 
@@ -1021,6 +1063,7 @@ function Window.Select(key)
 		pane.scroll:SetShown(k == key)
 	end
 	local pane = Pane(key)
+	pane.chartKey = nil -- the Overview graph draws in each time its tab is shown
 	pane.scroll:Show()
 	DrawTabs()
 	Redraw()
@@ -1031,6 +1074,7 @@ end
 
 local function Choose(id)
 	selected = id
+	Pane(current).chartKey = nil
 	Sessions(ns.db, ns.Now(), true)
 	Redraw()
 	Anim.FadeIn(Pane(current).scroll, FADE, 4)
