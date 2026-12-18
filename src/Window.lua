@@ -42,9 +42,10 @@ ns.Window = Window
 -- The window can be resized from its bottom-right corner (db.hud.winW / winH, saved
 -- once the player drags it). Until then it opens at the default size, tall enough
 -- for every tab without a scroll bar, and if a tab still needs more room it grows to
--- fit, up to the screen. The minimum is the old fixed size, which every layout fits
--- across; height below what a tab needs scrolls.
-local MIN_W, MIN_H, DEFAULT_H, PAD = 560, 420, 600, 12
+-- fit, up to the screen. The minimum width is the old fixed width, which every layout fits
+-- across; the minimum height fits Overview with its chart, and a smaller height
+-- than another tab needs scrolls.
+local MIN_W, MIN_H, DEFAULT_H, PAD = 560, 510, 600, 12
 local HEADER, TABS, FOOTER = 30, 24, 30
 local TOP, BOTTOM = 10, 6                          -- the panes' margins inside the body
 local CHROME = HEADER + TABS + FOOTER + 2 + TOP + BOTTOM -- height that is not a pane's (2: the rules)
