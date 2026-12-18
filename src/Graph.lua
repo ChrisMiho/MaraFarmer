@@ -202,8 +202,10 @@ function Graph.Points(db, _, opts)
 	local runs = Stats.Runs(db, opts.session)
 	local model = { unit = "run", avgRuns = 0, points = {} }
 
+	-- The panel's average is its session's; Overview's is always all time, so a
+	-- session picked there is measured against the whole farm.
 	local sum = 0
-	for _, run in ipairs(runs) do
+	for _, run in ipairs(opts.panel and runs or Stats.Runs(db, nil)) do
 		if run ~= db.open then
 			sum = sum + Run.Market(run)
 			model.avgRuns = model.avgRuns + 1

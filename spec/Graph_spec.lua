@@ -127,6 +127,20 @@ describe("Graph", function()
 		assert.equal(2, #model.points)
 	end)
 
+	it("averages Overview over all time, even for one session", function()
+		run(MONDAY, 100000)
+		run(MONDAY + 7200, 2000)
+		run(MONDAY + 7200 + 600, 4000)
+		local model = Graph.Points(db, MONDAY + DAY, { session = 2 })
+		assert.equal(mean(db.runs), model.avg)
+		assert.equal(3, model.avgRuns)
+		assert.equal(2, #model.points)
+
+		model = Graph.Points(db, MONDAY + DAY, { panel = true, session = 2 })
+		assert.equal(3000, model.avg)
+		assert.equal(2, model.avgRuns)
+	end)
+
 	it("shows the last 12 runs in the panel, or all", function()
 		for i = 1, 20 do
 			run(MONDAY + i * 600, i * 100)
