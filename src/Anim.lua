@@ -70,10 +70,12 @@ function Anim.Reduced()
 end
 
 -- Spring for the graph's live tip: overshoots once, then settles. Semi-implicit
--- Euler (velocity first, then position). Returns pos, vel, settled; when settled
--- it returns the target exactly with zero velocity, so callers can stop ticking.
-local SPRING_STIFFNESS, SPRING_DAMPING = 180, 13
+-- Euler (velocity first, then position). dt is clamped to 1/30 so a loading hitch
+-- cannot make it diverge. Returns pos, vel, settled; when settled it returns the
+-- target exactly with zero velocity, so callers can stop ticking.
+local SPRING_STIFFNESS, SPRING_DAMPING, SPRING_MAX_DT = 180, 13, 1 / 30
 function Anim.Spring(pos, vel, target, dt)
+	dt = math.min(dt, SPRING_MAX_DT)
 	local force = -SPRING_STIFFNESS * (pos - target) - SPRING_DAMPING * vel
 	vel = vel + force * dt
 	pos = pos + vel * dt
@@ -85,11 +87,13 @@ function Anim.Spring(pos, vel, target, dt)
 end
 
 -- Exponential approach, frame-rate independent: each call closes min(1, dt*rate)
--- of the gap. Returns target once within 0.1 % of it. Rate for scale changes.
+-- of the gap. Returns target once within eps of it, eps = max(1, |target| * 0.001)
+-- (the same tolerance as Spring, so a target of 0 still settles). Rate for scale.
 Anim.SCALE_RATE = 7
 function Anim.Approach(cur, target, dt, rate)
 	local v = cur + (target - cur) * math.min(1, dt * rate)
-	if math.abs(target - v) <= math.abs(target) * 0.001 then
+	local eps = math.max(1, math.abs(target) * 0.001)
+	if math.abs(target - v) <= eps then
 		return target
 	end
 	return v
