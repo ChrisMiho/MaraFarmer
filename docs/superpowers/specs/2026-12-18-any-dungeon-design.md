@@ -157,16 +157,10 @@ The rename itself still needs:
 - the GitHub repo.
 
 **Keeping saved history across the rename.** The game reads saved variables from a file
-named after the addon folder, so a renamed folder cannot see `MaraFarmer.lua`. Two ways
-to keep the history:
-
-- A one-time copy of that file to the new name, with the variable renamed. A script can
-  do this.
-- Ship the new addon with `## SavedVariables: NewDB` plus an optional load of the old
-  file. This is not possible: an addon cannot read another addon's file unless that
-  addon is loaded.
-
-So the plan is the copy script, written when the name is chosen.
+named after the addon folder, so a renamed folder cannot see `MaraFarmer.lua`, and an
+addon cannot read another addon's file. The history survives only if the old file is
+copied to the new name once, with the variable renamed inside it. A small script can do
+that; it is written when the name is chosen.
 
 ## Non-goals
 
