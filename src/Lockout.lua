@@ -71,8 +71,12 @@ function Lockout.State(db, now, char)
 end
 
 -- An entry into another dungeon. It counts when it is not the instance the
--- character was last in, or when a reset was seen for it since.
+-- character was last in, or when a reset was seen for it since. Maraudon is
+-- never noted: its runs already count it (Tracker also skips it by instance id).
 function Lockout.Note(db, now, char, name)
+	if not char or not name or name == MARAUDON then
+		return false
+	end
 	local last = List(db, "lastInstance")
 	if last[char] == name then
 		return false
@@ -95,6 +99,9 @@ end
 
 -- The game refused an entry. Messages close together are one block.
 function Lockout.Block(db, now, char)
+	if not char then
+		return false
+	end
 	local blocks = List(db, "blocks")
 	for i = #blocks, 1, -1 do
 		local block = blocks[i]
@@ -142,9 +149,12 @@ end
 -- a cycle is the gap between two run starts in the same session, and a run
 -- waited when the game refused its character an entry between the previous
 -- run's start and its own. `blocks` counts the distinct blocks that explain a
--- wait, plus blocks for the last run's character after its start and up to the
--- session's end (or `now` while it is still open): a block the player is still
--- waiting out has no next run yet. Cycles and waits never cross a session.
+-- wait, plus blocks for the last run's character after its start: a block the
+-- player is still waiting out has no next run yet. That trailing window ends at
+-- `now`, an hour after the last start (the cap cannot hold past it), or that
+-- character's first run in a later session, whichever comes first; the session's
+-- endAt cannot bound it, because a block does not touch db.lastAt.
+-- Cycles and waits never cross a session.
 function Lockout.Pace(db, sessionID, now)
 	local blocks = List(db, "blocks")
 	local pace = { cycles = {}, waits = {}, blocks = 0, waited = 0 }
@@ -180,8 +190,14 @@ function Lockout.Pace(db, sessionID, now)
 			end
 		end
 		local last = list[#list]
-		local record = db.sessions and db.sessions[id]
-		local stop = record and record.endAt or now
+		local nextStart = math.huge
+		for _, run in ipairs(ns.Stats.Runs(db)) do
+			if run.char == last.char and run.session ~= id and run.startAt
+				and run.startAt > last.startAt and run.startAt < nextStart then
+				nextStart = run.startAt
+			end
+		end
+		local stop = math.min(now, last.startAt + Lockout.WINDOW, nextStart)
 		for _, block in ipairs(blocks) do
 			if block.char == last.char and block.at > last.startAt and block.at <= stop then
 				counted[block] = true

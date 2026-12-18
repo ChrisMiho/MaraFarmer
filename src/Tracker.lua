@@ -91,10 +91,14 @@ function Tracker.CheckZone()
 			ns.Debug("left the instance")
 		end
 		-- Another dungeon counts against the hourly cap too (src/Lockout.lua).
-		local ok, name, kind = pcall(GetInstanceInfo)
+		-- On the first frame of a load screen InMaraudon() can be false while the
+		-- instance already reads as Maraudon: its run counts that entry, so skip it.
+		local ok, name, kind, _, _, _, _, _, instanceID = pcall(GetInstanceInfo)
 		if ok then
-			name, kind = ns.Plain(name), ns.Plain(kind)
-			if (kind == "party" or kind == "raid") and type(name) == "string" and name ~= "" then
+			name, kind, instanceID = ns.Plain(name), ns.Plain(kind), ns.Plain(instanceID)
+			local maraudon = instanceID == Data.instanceID or name == (db.instanceName or "Maraudon")
+			if (kind == "party" or kind == "raid") and not maraudon
+				and type(name) == "string" and name ~= "" then
 				local counted = ns.Lockout.Note(db, now, Char(), name)
 				ns.Debug("instance entry", name, counted)
 			end
@@ -491,9 +495,10 @@ function Tracker.Start()
 			ns.Lockout.Reset(ns.db, instance)
 		end
 		if type(text) == "string" and type(TRANSFER_ABORT_TOO_MANY_INSTANCES) == "string"
+			and TRANSFER_ABORT_TOO_MANY_INSTANCES ~= ""
 			and text:find(TRANSFER_ABORT_TOO_MANY_INSTANCES, 1, true) then
-			ns.Lockout.Block(ns.db, ns.Now(), Char())
-			ns.Debug("too many instances")
+			local isNew = ns.Lockout.Block(ns.db, ns.Now(), Char())
+			ns.Debug("too many instances", isNew)
 			Changed()
 		end
 		if instance and (not ns.db.instanceName or instance == ns.db.instanceName) then
