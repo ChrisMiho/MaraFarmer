@@ -23,7 +23,8 @@ local _, ns = ...
 -- Each tab is a scroll frame whose rows come from pools that every draw reuses.
 --
 -- The session picked is kept in memory only: each opening starts on
--- View.DefaultSession. The tab last opened is saved (db.hud.tab).
+-- View.DefaultSession. The tab last opened is saved (db.hud.tab), and the size
+-- once the player drags the corner grip (db.hud.winW / winH).
 
 local View, Theme, Anim = ns.View, ns.Theme, ns.Anim
 local Kit = ns.UI.Kit
@@ -38,11 +39,19 @@ local WAIT_ICON_SIZE = 9
 local Window = {}
 ns.Window = Window
 
-local WIDTH, HEIGHT, PAD = 560, 420, 12
-local INNER = WIDTH - PAD * 2
+-- The window can be resized from its bottom-right corner (db.hud.winW / winH, saved
+-- once the player drags it). Until then it opens at the default size, tall enough
+-- for every tab without a scroll bar, and if a tab still needs more room it grows to
+-- fit, up to the screen. The minimum width is the old fixed width, which every layout fits
+-- across; the minimum height fits Overview with its chart, and a smaller height
+-- than another tab needs scrolls.
+local MIN_W, MIN_H, DEFAULT_H, PAD = 560, 510, 600, 12
 local HEADER, TABS, FOOTER = 30, 24, 30
 local TOP, BOTTOM = 10, 6                          -- the panes' margins inside the body
-local VIEW = HEIGHT - HEADER - TABS - FOOTER - 2 - TOP - BOTTOM -- a pane's visible height (2: the rules)
+local CHROME = HEADER + TABS + FOOTER + 2 + TOP + BOTTOM -- height that is not a pane's (2: the rules)
+local INNER = MIN_W - PAD * 2                      -- a pane's width; follows the window's
+local VIEW = MIN_H - CHROME                        -- a pane's visible height; follows the window's
+local GRIP = 16
 local ROW, SUB_ROW, GAP = 18, 16, 8
 local LABEL_W, TIMELINE_H = 70, 56                  -- the kill-times timeline
 local CHART_H, CHART_BAR = 48, 44                   -- gold per run: height, widest bar
@@ -74,6 +83,7 @@ local Draw = {}        -- each tab's draw, by key: Draw[key](pane, db, now) -> m
 local sessions, sessionsKey
 local pending          -- a coalesced refresh is waiting
 local Redraw           -- draws at once; defined with Window.Refresh
+local Measure          -- INNER and VIEW from the frame's size; defined with Build
 
 --------------------------------------------------------------------------
 -- Small helpers
@@ -198,6 +208,7 @@ end
 local function Section(pane, y, label)
 	y = y > 0 and y + 12 or y
 	local section = Get(pane, "section", NewSection)
+	section:SetWidth(INNER)
 	At(pane, section, 0, y)
 	section.text:SetText(label:upper())
 	Ink(section.text, theme.accent2)
@@ -237,7 +248,7 @@ end
 -- and in the text colour. Returns the row; the caller fills the cells.
 local function Row(pane, pool, y, height, columns, size)
 	local row = Get(pane, pool, RowMaker(size or 11))
-	row:SetHeight(height or ROW)
+	row:SetSize(INNER, height or ROW)
 	At(pane, row, 0, y)
 	row.tip, row.data = nil, nil
 	row:SetScript("OnClick", nil)
@@ -367,7 +378,16 @@ end
 
 -- x, width, justify of a source row's cells: name (after the colour dot), share,
 -- gold and gold per hour. The bar sits between the name and the share.
-local SOURCE_COLUMNS = { { 14, 100, "LEFT" }, { BAR_X + BAR_W + 4, 40 }, { 362, 80 }, { 446, 90 } }
+-- Laid out for the minimum width; Extra() is what a wider window adds. The bar
+-- takes it, so the figures stay against the right edge.
+local function Extra()
+	return math.max(0, INNER - (MIN_W - PAD * 2))
+end
+
+local function SourceColumns()
+	local e = Extra()
+	return { { 14, 100, "LEFT" }, { BAR_X + BAR_W + e + 4, 40 }, { 362 + e, 80 }, { 446 + e, 90 } }
+end
 -- An opened row's lines: name, what it is (kills, corpses, count), gold.
 local DETAIL_COLUMNS = { { 22, 160, "LEFT" }, { 186, 170, "LEFT" }, { 362, 80 } }
 
@@ -398,13 +418,14 @@ end
 -- A source: colour dot, name, a bar as long as its share (the largest share fills
 -- the track), then share, gold and gold per hour.
 local function SourceRow(pane, y, r, maxShare)
-	local row = Row(pane, "source", y, ROW, SOURCE_COLUMNS)
+	local row = Row(pane, "source", y, ROW, SourceColumns())
+	local barW = BAR_W + Extra()
 	if not row.dot then
 		row.dot = Solid(row, "ARTWORK")
 		row.dot:SetSize(8, 8)
 		row.dot:SetPoint("LEFT", row, "LEFT", 0, 0)
 		row.track = Solid(row, "BORDER")
-		row.track:SetSize(BAR_W, 8)
+		row.track:SetHeight(8)
 		row.track:SetPoint("LEFT", row, "LEFT", BAR_X, 0)
 		row.bar = Solid(row, "ARTWORK")
 		row.bar:SetHeight(8)
@@ -412,8 +433,9 @@ local function SourceRow(pane, y, r, maxShare)
 	end
 	local c = Colour(r.colourKey)
 	Fill(row.dot, c)
+	row.track:SetWidth(barW)
 	Fill(row.track, WHITE, 0.04)
-	row.bar:SetWidth(math.max(1, math.floor(r.share / maxShare * BAR_W + 0.5)))
+	row.bar:SetWidth(math.max(1, math.floor(r.share / maxShare * barW + 0.5)))
 	Fill(row.bar, c)
 	local muted = Code(theme.muted)
 	local more = r.expand and ("  " .. muted .. (expanded[r.key] and "-" or "+") .. "|r") or ""
@@ -571,7 +593,20 @@ local LOOT_COLUMNS = {
 	{ 0, 226, "LEFT", "Item" }, { 228, 40, nil, "Count" }, { 270, 76, nil, "Each" }, { 348, 76, nil, "Total" },
 	{ 426, 110, nil, "Priced at" },
 }
-local CASH_COLUMNS = { { 0, 300, "LEFT" }, { 300, INNER - 300 } }
+-- The loot and cash columns at the current width: the Item column takes any room
+-- a wider window adds, the others keep their widths at the right.
+local function LootColumns()
+	local extra = Extra()
+	local cols = {}
+	for i, c in ipairs(LOOT_COLUMNS) do
+		cols[i] = { c[1] + (i > 1 and extra or 0), c[2] + (i == 1 and extra or 0), c[3], c[4] }
+	end
+	return cols
+end
+
+local function CashColumns()
+	return { { 0, 300, "LEFT" }, { 300, INNER - 300 } }
+end
 
 local function ItemTip(e)
 	if type(e.id) == "number" and GameTooltip.SetItemByID then
@@ -617,10 +652,11 @@ function Draw.loot(pane, db, now)
 		return v, 0
 	end
 	local y = Section(pane, 0, ForSession(db, "Most valuable items"))
-	y = Head(pane, y, LOOT_COLUMNS)
+	local columns = LootColumns()
+	y = Head(pane, y, columns)
 	for i = 1, math.min(#v.items, LOOT_ROWS) do
 		local e = v.items[i]
-		local row = Row(pane, "item", y, ROW, LOOT_COLUMNS)
+		local row = Row(pane, "item", y, ROW, columns)
 		local cells = row.cells
 		cells[1]:SetText("[" .. tostring(e.name) .. "]")
 		cells[1]:SetTextColor(Kit.QualityColour(e.q))
@@ -657,7 +693,7 @@ function Draw.loot(pane, db, now)
 			theme.muted },
 	}
 	for _, line in ipairs(cash) do
-		local row = Row(pane, "cash", y, ROW, CASH_COLUMNS)
+		local row = Row(pane, "cash", y, ROW, CashColumns())
 		row.cells[1]:SetText(line[1])
 		Ink(row.cells[1], theme.muted)
 		row.cells[2]:SetText(line[2])
@@ -886,13 +922,15 @@ local function RunColumns(names)
 	local columns = {
 		{ 12, 60, "LEFT", "Run" }, { 74, 78, "LEFT", "Started" }, { 154, 44, nil, "Time" }, { 200, 44, nil, "Cycle" },
 	}
-	local from, to = 246, 412
+	-- The boss columns share what a wider window adds.
+	local e = Extra()
+	local from, to = 246, 412 + e
 	local width = (to - from) / math.max(1, #names)
 	for i, name in ipairs(names) do
 		columns[#columns + 1] = { math.floor(from + (i - 1) * width), math.floor(width) - 4, nil, name }
 	end
-	columns[#columns + 1] = { 412, 80, nil, "Gold" }
-	columns[#columns + 1] = { 492, 44, nil, "Deaths" }
+	columns[#columns + 1] = { 412 + e, 80, nil, "Gold" }
+	columns[#columns + 1] = { 492 + e, 44, nil, "Deaths" }
 	return columns
 end
 
@@ -1248,12 +1286,34 @@ local function DrawTabs()
 	w.info:SetAlpha(alpha)
 end
 
+-- Until the player sizes the window, a tab taller than the view makes it grow to
+-- fit, as far as the screen allows. Returns true when it grew.
+local function Grow(needed)
+	local hud = ns.db.hud
+	if hud.winH then
+		return false
+	end
+	local screen = (UIParent:GetHeight() or 0) - 40
+	local want = math.min(needed + CHROME, screen)
+	if want <= frame:GetHeight() + 0.5 then
+		return false
+	end
+	frame:SetHeight(want)
+	VIEW = want - CHROME
+	return true
+end
+
 local function DrawPane(db, now)
 	local pane = Pane(current)
+	pane.view = VIEW
+	pane.content:SetWidth(INNER)
 	Begin(pane)
 	local model, height = Draw[current](pane, db, now)
 	Finish(pane)
 	pane.height = height or 0
+	if pane.height > VIEW and Grow(pane.height) then
+		return DrawPane(db, now) -- laid out again at the new size
+	end
 	pane.content:SetHeight(math.max(1, pane.height))
 	local range = math.max(0, pane.height - VIEW)
 	if (pane.scroll:GetVerticalScroll() or 0) > range then
@@ -1498,7 +1558,7 @@ local function BuildFooter()
 	local settings = FlatButton(frame, "Settings", 64, function()
 		ns.Settings.Toggle()
 	end)
-	settings:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -PAD, 6)
+	settings:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(GRIP + 6), 6) -- clear of the resize grip
 	local new = FlatButton(frame, "Start new session", 112, NewSession,
 		"Ends this session. Your next run starts a new one; nothing is deleted.")
 	new:SetPoint("RIGHT", settings, "LEFT", -6, 0)
@@ -1508,9 +1568,56 @@ local function BuildFooter()
 	w.buttons = { settings, new, share }
 end
 
+-- INNER and VIEW from the window's size.
+Measure = function()
+	INNER = math.floor(frame:GetWidth() + 0.5) - PAD * 2
+	VIEW = math.floor(frame:GetHeight() + 0.5) - CHROME
+end
+
+-- The corner grip: drag to resize. The panes stretch while dragging and are laid
+-- out again on release, when the size is saved. The game's own chat-frame grip
+-- art, so it looks like every other resizable window.
+local function BuildGrip()
+	frame:SetResizable(true)
+	if frame.SetResizeBounds then
+		frame:SetResizeBounds(MIN_W, MIN_H)
+	elseif frame.SetMinResize then
+		frame:SetMinResize(MIN_W, MIN_H)
+	end
+	local grip = CreateFrame("Button", nil, frame)
+	grip:SetSize(GRIP, GRIP)
+	grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+	grip:SetFrameLevel(frame:GetFrameLevel() + 10)
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+	grip:SetScript("OnMouseDown", function(_, button)
+		if button == "LeftButton" then
+			frame:StartSizing("BOTTOMRIGHT")
+		end
+	end)
+	grip:SetScript("OnMouseUp", function()
+		frame:StopMovingOrSizing()
+		local hud = ns.db.hud
+		hud.winW = math.floor(frame:GetWidth() + 0.5)
+		hud.winH = math.floor(frame:GetHeight() + 0.5)
+		Measure()
+		ns.Protect(Redraw)
+	end)
+	grip:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Drag to resize", 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	grip:SetScript("OnLeave", HideTip)
+	w.grip = grip
+end
+
 local function Build()
 	frame = CreateFrame("Frame", "MaraFarmerWindow", UIParent)
-	frame:SetSize(WIDTH, HEIGHT)
+	local hud = ns.db.hud
+	frame:SetSize(math.max(MIN_W, tonumber(hud.winW) or MIN_W), math.max(MIN_H, tonumber(hud.winH) or DEFAULT_H))
+	Measure()
 	frame:SetPoint("CENTER")
 	-- Above the panel; below the settings window (DIALOG), which opens from here.
 	frame:SetFrameStrata("HIGH")
@@ -1539,6 +1646,7 @@ local function Build()
 	w.empty:SetPoint("CENTER", body, "CENTER", 0, 10)
 	w.empty:SetText(View.EMPTY)
 	w.empty:Hide()
+	BuildGrip()
 end
 
 -- The saved tab, or Overview for one no longer there (a save from before the

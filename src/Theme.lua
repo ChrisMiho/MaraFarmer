@@ -3,7 +3,10 @@ local _, ns = ...
 -- The three colour themes. Every frame takes its colours from the active theme,
 -- so the panel and the window can be repainted by switching the key. The hex
 -- values are the design's (docs/superpowers/specs/2026-12-17-ui-redesign-design.md,
--- "Themes" and the Mining colours). No game calls: the faction is passed in.
+-- "Themes" and the Mining colours), except the source colours: Mobs and Mining were
+-- changed after play showed Mobs beside Skinning, and Mining beside "other" (the
+-- muted colour), could not be told apart. A test keeps every source distinct.
+-- No game calls: the faction is passed in.
 
 local Theme = {}
 ns.Theme = Theme
@@ -16,7 +19,7 @@ local HEX = {
 		bg = "0F0B14", panel = "1B1424", accent = "9B6BD6", accent2 = "5FD38D",
 		text = "F2EEF7", muted = "A79BB8", pos = "5FD38D", neg = "E5534B",
 		hdr1 = "2A1B3D", hdr2 = "0F0B14",
-		bar = { boss = "C77DFF", mob = "7C8BA6", skin = "C98A4B", herb = "5FD38D", mine = "8FA3B8", coin = "FFD100" },
+		bar = { boss = "C77DFF", mob = "6FA8FF", skin = "C98A4B", herb = "5FD38D", mine = "E0E4EA", coin = "FFD100" },
 		-- A gem icon; the drawing code gives it a round mask.
 		crest = { texture = "Interface\\Icons\\INV_Misc_Gem_Amethyst_02", coords = { 0.07, 0.93, 0.07, 0.93 } },
 	},
@@ -24,7 +27,7 @@ local HEX = {
 		bg = "140808", panel = "24100E", accent = "B3261E", accent2 = "D9A441",
 		text = "F5ECE4", muted = "B8A396", pos = "7BD35F", neg = "FF5A4A",
 		hdr1 = "3A0E0B", hdr2 = "140808",
-		bar = { boss = "E04A3A", mob = "9C7A5B", skin = "C98A4B", herb = "8FD35F", mine = "A8A29A", coin = "FFD100" },
+		bar = { boss = "E04A3A", mob = "5FA8D3", skin = "C98A4B", herb = "8FD35F", mine = "E0E4EA", coin = "FFD100" },
 		-- The emblem sits in the top left of a 64 x 64 texture.
 		crest = { texture = "Interface\\TargetingFrame\\UI-PVP-Horde", coords = { 7 / 64, 36 / 64, 1 / 64, 36 / 64 } },
 	},
@@ -32,7 +35,7 @@ local HEX = {
 		bg = "080C16", panel = "0F1729", accent = "3D6FD9", accent2 = "E8C766",
 		text = "EEF2FA", muted = "98A6BF", pos = "5FD3A0", neg = "E5534B",
 		hdr1 = "13234A", hdr2 = "080C16",
-		bar = { boss = "5A8CFF", mob = "8896B3", skin = "C98A4B", herb = "5FD3A0", mine = "B8C2D1", coin = "FFD100" },
+		bar = { boss = "5A8CFF", mob = "D9739A", skin = "C98A4B", herb = "5FD3A0", mine = "E0E4EA", coin = "FFD100" },
 		crest = { texture = "Interface\\TargetingFrame\\UI-PVP-Alliance", coords = { 7 / 64, 36 / 64, 1 / 64, 36 / 64 } },
 	},
 }

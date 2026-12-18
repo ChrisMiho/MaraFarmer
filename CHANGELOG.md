@@ -5,6 +5,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- The window opens taller, so every tab fits without a scroll bar, and you can resize it
+  from its bottom-right corner; the size you choose is kept.
+- Mobs, Skinning and Mining now have clearly different colours in every theme.
 - A trash can on the panel, off until you turn it on in Settings > Loot. Each click destroys
   one grey you looted in Maraudon that is worth under your limit, like Destroy next grey.
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
