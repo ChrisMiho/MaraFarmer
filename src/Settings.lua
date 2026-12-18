@@ -241,7 +241,7 @@ local function Lead(pane, y, text, lines)
 end
 
 -- A box to type a whole number in. `commit(box)` runs when Enter is pressed or the
--- box loses focus; Escape puts the saved value back. The drawer that owns the box
+-- box loses focus with its text changed; Escape puts the saved value back. The drawer that owns the box
 -- fills it, and leaves it alone while it has focus.
 local function AmountBox(parent, letters, commit)
 	local box = CreateFrame("EditBox", nil, parent)
@@ -262,6 +262,7 @@ local function AmountBox(parent, letters, commit)
 		end
 	end
 	box:SetScript("OnEditFocusGained", function(self)
+		self.before = self:GetText()
 		Edge(true)
 		self:HighlightText()
 	end)
@@ -274,7 +275,9 @@ local function AmountBox(parent, letters, commit)
 	end)
 	box:SetScript("OnEditFocusLost", function(self)
 		Edge(false)
-		if self.cancel then
+		-- Escape, or leaving the box untouched, keeps the saved value as it is:
+		-- the box shows whole gold and silver, and committing it would drop copper.
+		if self.cancel or self:GetText() == self.before then
 			self.cancel = nil
 			Draw(false)
 			return
@@ -356,6 +359,7 @@ local function Popup()
 	catcher:SetAllPoints(UIParent)
 	catcher:SetFrameStrata("FULLSCREEN_DIALOG")
 	catcher:EnableMouse(true)
+	catcher:RegisterForClicks("AnyUp") -- any button, so a right click closes it too
 	catcher:SetScript("OnClick", ClosePopup)
 	catcher:SetScript("OnKeyDown", OnKey)
 	catcher:Hide()
