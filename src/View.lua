@@ -503,6 +503,8 @@ end
 -- the session has more runs than the panel shows) and per point label, axis (the
 -- short x-axis label), money, above (nil without an average) and tip. `panel`
 -- ignores sessionID for the default session; `all` makes the panel show every run.
+-- The panel only: live = { value (Run.Market so far), started (any loot or coin yet),
+-- runID } when the last point is the open run, for the strip's animated tip.
 function View.Graph(db, now, sessionID, panel, all)
 	if panel then
 		sessionID = View.DefaultSession(db)
@@ -519,6 +521,14 @@ function View.Graph(db, now, sessionID, panel, all)
 	g.avgText = g.avg and Money(g.avg) or nil
 	if panel then
 		g.switchable = #Stats.Runs(db, Scope(sessionID)) > ns.Graph.PANEL_RUNS
+		local run = db.open
+		if run and g.points[#g.points].open then
+			g.live = {
+				value = Run.Market(run),
+				started = (run.itemCount or 0) > 0 or (run.coin or 0) > 0,
+				runID = run.id,
+			}
+		end
 	end
 	for _, point in ipairs(g.points) do
 		point.label = GraphLabel(g.unit, point)

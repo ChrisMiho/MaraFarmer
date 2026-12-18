@@ -19,6 +19,16 @@ local _, ns = ...
 -- DRAW_IN seconds. A draw without `animate` during it carries the reveal on from
 -- where it was; a new animated draw starts it over.
 --
+-- The mini style draws a live run (View.Graph's g.live) apart from the base draw:
+-- the base stops at the last closed point and a second set of pools (self.layer)
+-- holds the open span and tip, so each frame of the tip's spring re-lays only those.
+-- The tip springs to each new value and the plot's range eases to a new top; both
+-- persist across the panel's redraws (see "The live run" below). Gains throw sparks
+-- and a "+gold" tag (Chart:Gain), and reaching the average once per run turns the tip
+-- green with a glint along the average line. A separate ticker frame runs these and
+-- drops its OnUpdate as soon as nothing moves. A reveal snaps them and shows the live
+-- layer when it reaches the last closed point. The full style has no live layer.
+--
 -- The full style thins its labels when points crowd: an x-axis label on every k-th
 -- point counted back from the last, so the widest fits, and the gold over ordinary
 -- points only when there is MONEY_ROOM between points (spikes, epics, capped points
@@ -42,6 +52,7 @@ local DRAW_IN = 1.1      -- seconds
 local MONEY_ROOM = 38    -- px between points below which ordinary gold labels go (full)
 local AXIS_GAP = 6       -- px kept clear between two x-axis labels (full)
 local WHITE = { 1, 1, 1 }
+local COLOUR = { colour = true } -- ns.Gold: coloured g / s / c, as View's money
 local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
 
 local function Kit()
@@ -232,13 +243,16 @@ function Chart:Grid(g, y, width, base, xy, theme)
 end
 
 -- Columns from the curve down to the baseline (accent fading out), and between the
--- curve and the average (green above it, red below).
-function Chart:Areas(curve, from, to, base, ay, theme)
-	local top = base
-	for _, c in ipairs(curve) do
-		top = math.min(top, c[2])
+-- curve and the average (green above it, red below). `depth` (px over which the fill
+-- fades) defaults to the curve's own height; the live run passes one for both halves.
+function Chart:Areas(curve, from, to, base, ay, theme, depth)
+	if not depth then
+		local top = base
+		for _, c in ipairs(curve) do
+			top = math.min(top, c[2])
+		end
+		depth = math.max(base - top, 1)
 	end
-	local depth = math.max(base - top, 1)
 	local a = theme.accent
 	local x = from
 	while x < to do
@@ -386,18 +400,46 @@ function Chart:Draw(g, width, height, animate)
 		self:Clear()
 		return
 	end
-	local s, full, theme = self.s, self.style == "full", CurrentTheme()
-	self.g, self.theme, self.width, self.height = g, theme, width, height
+	self.g, self.theme, self.width, self.height = g, CurrentTheme(), width, height
 	self.frame:SetSize(width, height)
+	local reveal = not Anim.Reduced() and (animate or carry)
+	self:Track(g, reveal)
+	self:Layout()
+	self.frame:Show()
+
+	if reveal then
+		self:StartReveal(animate and 0 or carry)
+	elseif self:CheckCross() then
+		self:DrawLive()
+	end
+	self:Wake()
+	if hovered and self.mouse and self.hits[hovered] and self.hits[hovered]:IsMouseOver() then
+		self:Hover(hovered)
+	else
+		self:DropTip()
+	end
+end
+
+-- Lays out the whole graph from self.g. With a live run (mini) the plot's lo / hi
+-- are the displayed ones (self.lo / self.hi), the open point sits at the displayed
+-- tip, and its span is left to DrawLive. Called by Draw, and by the live ticker on
+-- each frame of an eased rescale: it reuses the pools, so it builds nothing new.
+function Chart:Layout()
+	local g, s, theme, width, height = self.g, self.s, self.theme, self.width, self.height
+	local full, live = self.style == "full", self.live
 	Kit().PoolBegin(self)
 	self.reveal, self.hits, self.money = {}, {}, {}
 
 	local points, n = g.points, #g.points
+	local lo, hi = g.lo, g.hi
+	if live then
+		lo, hi = self.lo, self.hi
+	end
 	local plotW, base = width - s.L - s.R, height - s.B
-	local span = g.hi - g.lo
+	local span = hi - lo
 	if span <= 0 then span = 1 end
 	local function y(value)
-		local at = s.T + (base - s.T) * (1 - (value - g.lo) / span)
+		local at = s.T + (base - s.T) * (1 - (value - lo) / span)
 		return math.max(s.T, math.min(base, at))
 	end
 	local xy = {}
@@ -405,14 +447,26 @@ function Chart:Draw(g, width, height, animate)
 		local x = n == 1 and s.L + plotW / 2 or s.L + (i - 1) * plotW / (n - 1)
 		xy[i] = { x, p.over and s.T or y(p.value) }
 	end
+	if live then
+		xy[n][2] = y(self.tip)
+	end
 	self.xy = xy
 	local ay = g.avg and y(g.avg)
+	-- With a live run the curve and its areas stop at the last closed point.
+	local closed, depth = n, nil
+	if live then
+		closed, depth = n - 1, base - s.T
+	end
+	local pts = {}
+	for i = 1, closed do
+		pts[i] = xy[i]
+	end
 
 	if full then
 		self:Grid(g, y, width, base, xy, theme)
 	end
-	local curve = Graph.Smooth(xy, STEPS)
-	self:Areas(curve, xy[1][1], xy[n][1], base, ay, theme)
+	local curve = Graph.Smooth(pts, STEPS)
+	self:Areas(curve, xy[1][1], xy[closed][1], base, ay, theme, depth)
 	for i = 1, #curve - 1 do
 		self:Segment(curve[i], curve[i + 1], s.glow, theme.accent, 0.35, 1)
 		self:Segment(curve[i], curve[i + 1], s.line, theme.accent, 1, 2)
@@ -429,27 +483,19 @@ function Chart:Draw(g, width, height, animate)
 		stride = math.max(1, math.ceil((widest + AXIS_GAP) / spacing))
 		roomy = spacing >= MONEY_ROOM
 	end
-	for i, p in ipairs(points) do
-		self.money[i] = self:Point(p, xy[i][1], xy[i][2], theme, n, i == n, roomy, (n - i) % stride == 0)
+	for i = 1, closed do
+		self.money[i] = self:Point(points[i], xy[i][1], xy[i][2], theme, n, i == n, roomy, (n - i) % stride == 0)
 	end
 	self:Hits(xy, width, height, plotW)
 
 	Kit().PoolFinish(self)
 	self:StopPulses((self.pools.pulse and self.pools.pulse.used or 0) + 1)
-	self.frame:Show()
-
-	if not Anim.Reduced() then
-		if animate then
-			self:StartReveal(0)
-		elseif carry then
-			self:StartReveal(carry)
-		end
-	end
-	if hovered and self.mouse and self.hits[hovered] and self.hits[hovered]:IsMouseOver() then
-		self:Hover(hovered)
+	if live then
+		self.plot = { y = y, base = base, ay = ay, depth = depth }
 	else
-		self:DropTip()
+		self.plot = nil
 	end
+	self:DrawLive(true)
 end
 
 -- Reveals the draw left to right, `from` seconds already in (self.revealT counts
@@ -472,6 +518,11 @@ function Chart:StartReveal(from)
 		if not list[next_] then
 			frame:SetScript("OnUpdate", nil)
 			self.revealT = nil
+			-- The live tip waited for the reveal: it may cross the average only now.
+			if self:CheckCross() then
+				self:DrawLive()
+			end
+			self:Wake()
 		end
 	end
 	self.frame:SetScript("OnUpdate", function(frame, dt)
@@ -484,6 +535,367 @@ end
 function Chart:StopReveal()
 	self.frame:SetScript("OnUpdate", nil)
 	self.revealT = nil
+end
+
+--------------------------------------------------------------------------
+-- The live run (mini style)
+--------------------------------------------------------------------------
+
+-- While a run is open (g.live) its tip is drawn apart from the base: dashed and
+-- hollow until the first loot, then a spring up to each new value. The displayed
+-- tip (self.tip, self.vel) and plot range (self.lo, self.hi) live on the chart and
+-- survive the panel's redraws, which only move their targets (g.live.value, g.lo,
+-- g.hi); a new runID starts them over. Both are copper, as Anim.Spring and
+-- Anim.Approach expect.
+
+local SPARK_LIFE, TAG_LIFE, GLINT_TIME = 0.6, 1.4, 1 -- seconds (a spark lives up to +0.25)
+local TAG_RISE = 12                                  -- px a gain tag floats up
+
+-- Sets self.live and the displayed values for `g`. `snap` (a reveal is about to
+-- run) puts them straight on their targets, as does reduce motion.
+function Chart:Track(g, snap)
+	local n, live = #g.points, self.style == "mini" and g.live or nil
+	if live and (n < 2 or not g.points[n].open) then
+		live = nil
+	end
+	self.live = live
+	if not live then
+		self.liveRun, self.tip, self.vel, self.lo, self.hi = nil, nil, nil, nil, nil
+		return
+	end
+	if live.runID ~= self.liveRun then
+		self.liveRun, self.tip = live.runID, nil
+		-- Already over the average when first seen (a reload mid-run): green, no glint.
+		self.crossed = g.avg ~= nil and live.value >= g.avg
+		self.glintT = nil
+	end
+	if snap or not self.tip or Anim.Reduced() then
+		self.tip, self.vel, self.lo, self.hi = live.value, 0, g.lo, g.hi
+	end
+end
+
+-- The first time a run's displayed tip reaches the average: the tip turns green
+-- and (motion allowed) a glint runs along the average line. Returns true then.
+function Chart:CheckCross()
+	local live, g = self.live, self.g
+	if not live or not g or not g.avg or self.crossed or self.revealT or self.tip < g.avg then
+		return false
+	end
+	self.crossed = true
+	if not Anim.Reduced() then
+		self.glintT = 0
+	end
+	return true
+end
+
+-- A dashed straight line from a to b (the faint start).
+function Chart:Dashed(a, b, thickness, c, alpha)
+	local dx, dy = b[1] - a[1], b[2] - a[2]
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 0.5 then
+		return
+	end
+	local ux, uy = dx / length, dy / length
+	local d = 0
+	while d < length do
+		local e = math.min(d + DASH, length)
+		self:Segment({ a[1] + ux * d, a[2] + uy * d }, { a[1] + ux * e, a[2] + uy * e }, thickness, c, alpha, 2)
+		d = e + GAP
+	end
+end
+
+-- Draws the live span and tip on self.layer at the displayed tip. `register` (from
+-- Layout) adds them to the reveal list at the last closed point, so a reveal shows
+-- them once it gets there. Without a live run it hides the layer.
+function Chart:DrawLive(register)
+	local layer, live, P = self.layer, self.live, self.plot
+	Kit().PoolBegin(layer)
+	layer.reveal = {}
+	self.liveArrow = nil
+	if live and P and self.xy then
+		local g, s, theme = self.g, self.s, self.theme
+		local n = #self.xy
+		local p, a = g.points[n], self.xy[n - 1]
+		local b = { self.xy[n][1], P.y(self.tip) }
+		self.xy[n] = b
+		if live.started then
+			local span = Graph.Smooth({ a, b }, STEPS)
+			layer:Areas(span, a[1], b[1], P.base, P.ay, theme, P.depth)
+			for i = 1, #span - 1 do
+				layer:Segment(span[i], span[i + 1], s.glow, theme.accent, 0.35, 1)
+				layer:Segment(span[i], span[i + 1], s.line, theme.accent, 1, 2)
+			end
+			local tone = self.crossed and theme.pos or theme.accent
+			Breathe(layer:Disc(b[1], b[2], 12, tone, 0.35, 1, "pulse"))
+			if p.spike or p.epic then
+				layer:Disc(b[1], b[2], 6, p.spike and theme.bar.coin or Epic(), 1, 3)
+			else
+				layer:Disc(b[1], b[2], 5, self.crossed and theme.pos or Light(theme.accent), 1, 3)
+			end
+			if p.epic then
+				layer:Icon(STAR, b[1], b[2] - 7, 9, Epic())
+			end
+		else
+			layer:Dashed(a, b, s.line, theme.accent, 0.35)
+			layer:Disc(b[1], b[2], 6, theme.muted, 1, 3)
+			layer:Disc(b[1], b[2], 3.5, theme.bg, 1, 4)
+		end
+		if p.over then
+			local marker = p.epic and Epic() or (p.spike and theme.bar.coin or Light(theme.accent))
+			self.liveArrow = layer:Icon(Kit().ARROW_UP, b[1], b[2] - 5, 8, marker)
+		end
+		-- The gold counts up with the tip (never past the value, through the overshoot).
+		local tone = p.above == nil and theme.text or (p.above and theme.pos or theme.neg)
+		local money = live.started and ns.Gold(math.min(self.tip, live.value), COLOUR) or p.money
+		layer:Label(money, self.width - 5, b[2], 10, live.started and tone or theme.muted, "RIGHT")
+		if register then
+			for _, pool in pairs(layer.pools) do
+				for i = 1, pool.used do
+					self:Reveal(a[1] + 0.5, pool.items[i])
+				end
+			end
+		end
+	end
+	Kit().PoolFinish(layer)
+	layer:StopPulses((layer.pools.pulse and layer.pools.pulse.used or 0) + 1)
+end
+
+--------------------------------------------------------------------------
+-- Sparks, gain tags and the glint
+--------------------------------------------------------------------------
+
+-- A free spark (or a new one, only until the pool is warm), round and gold.
+function Chart:FreeSpark()
+	for _, spark in ipairs(self.sparks) do
+		if not spark.t then
+			return spark
+		end
+	end
+	local tex = Kit().Solid(self.frame, "OVERLAY")
+	tex:SetDrawLayer("OVERLAY", 7)
+	Kit().Round(self.frame, tex)
+	local spark = { tex = tex }
+	self.sparks[#self.sparks + 1] = spark
+	return spark
+end
+
+function Chart:FreeTag()
+	for _, tag in ipairs(self.tags) do
+		if not tag.t then
+			return tag
+		end
+	end
+	local bg = Kit().Solid(self.frame, "OVERLAY")
+	bg:SetDrawLayer("OVERLAY", 6)
+	local fs = Kit().Text(self.frame, 9, "CENTER")
+	fs:SetDrawLayer("OVERLAY", 7)
+	local tag = { bg = bg, fs = fs }
+	self.tags[#self.tags + 1] = tag
+	return tag
+end
+
+-- Places a tag `rise` px above where it started, at `alpha`.
+local function PlaceTag(chart, tag, rise, alpha)
+	local y = tag.y - rise
+	tag.fs:ClearAllPoints()
+	tag.fs:SetPoint("RIGHT", chart.frame, "TOPLEFT", tag.x, -y)
+	tag.fs:SetAlpha(alpha)
+	local w = (tag.fs:GetStringWidth() or 0) + 6
+	chart:Box(tag.bg, tag.x - w + 3, y - 6, w, 12)
+	Kit().Fill(tag.bg, chart.theme.bg, 0.75 * alpha)
+end
+
+-- Advances the glint, sparks and tags by dt; hides the ones that are done.
+function Chart:StepFx(dt)
+	if self.glintT then
+		self.glintT = self.glintT + dt
+		local t, P, tip = self.glintT / GLINT_TIME, self.plot, self.xy and self.xy[#self.xy]
+		if t >= 1 or not P or not P.ay or not tip or Anim.Reduced() then
+			self.glintT = nil
+			if self.glint then
+				self.glint:Hide()
+				self.halo:Hide()
+			end
+		else
+			if not self.glint then
+				self.halo = Maker("OVERLAY", true)(self)
+				self.halo:SetDrawLayer("OVERLAY", 4)
+				self.glint = Maker("OVERLAY", true)(self)
+				self.glint:SetDrawLayer("OVERLAY", 5)
+			end
+			local x = self.s.L + (tip[1] - self.s.L) * Anim.EaseOut(t)
+			local alpha = math.sin(math.pi * t)
+			Kit().Fill(self:Centre(self.halo, x, P.ay, 9), self.theme.pos, 0.35 * alpha)
+			self.halo:SetSize(22, 7)
+			Kit().Fill(self:Centre(self.glint, x, P.ay, 3), WHITE, alpha)
+			self.glint:SetSize(12, 3)
+			self.halo:Show()
+			self.glint:Show()
+		end
+	end
+	for _, spark in ipairs(self.sparks) do
+		if spark.t then
+			spark.t = spark.t + dt
+			local p = spark.t / spark.life
+			if p >= 1 then
+				spark.t = nil
+				spark.tex:Hide()
+			else
+				local eased = Anim.EaseOut(p)
+				local x = spark.x + spark.vx * spark.life * eased
+				local y = spark.y + spark.vy * spark.life * eased
+				self:Centre(spark.tex, x, y, spark.size * (1 - 0.5 * p))
+				spark.tex:SetAlpha(1 - p * p)
+			end
+		end
+	end
+	for _, tag in ipairs(self.tags) do
+		if tag.t then
+			tag.t = tag.t + dt
+			local p = tag.t / TAG_LIFE
+			if p >= 1 then
+				tag.t = nil
+				tag.fs:Hide()
+				tag.bg:Hide()
+			else
+				local alpha = math.min(1, p / 0.1, (1 - p) / 0.3)
+				PlaceTag(self, tag, tag.still and 0 or TAG_RISE * Anim.EaseOut(p), alpha)
+			end
+		end
+	end
+end
+
+function Chart:StopFx()
+	self.glintT = nil
+	if self.glint then
+		self.glint:Hide()
+		self.halo:Hide()
+	end
+	for _, spark in ipairs(self.sparks) do
+		spark.t = nil
+		spark.tex:Hide()
+	end
+	for _, tag in ipairs(self.tags) do
+		tag.t = nil
+		tag.fs:Hide()
+		tag.bg:Hide()
+	end
+end
+
+-- Gold just gained in the open run: `amount` copper, `text` the tag ("+9g").
+-- Raises the tip's target at once, so it springs with the sparks; the panel's
+-- next rebuild brings the exact value. Sparks and a pulse of the over-the-top
+-- marker need motion; the tag shows either way (held still with reduce motion).
+function Chart:Gain(amount, text)
+	local live = self.live
+	if not live or type(amount) ~= "number" or amount <= 0 or not self.xy or not self.frame:IsShown() then
+		return
+	end
+	live.value = live.value + amount
+	live.started = true
+	local reduced = Anim.Reduced()
+	if reduced then
+		self.tip = live.value
+	end
+	if not self.revealT then
+		self:CheckCross()
+		self:DrawLive() -- solid from the first gain, before the rebuild says so
+	end
+	local tip = self.xy[#self.xy]
+	if not reduced then
+		local coin = self.theme.bar.coin
+		for _ = 1, math.random(5, 7) do
+			local spark = self:FreeSpark()
+			spark.t, spark.life = 0, SPARK_LIFE + math.random() * 0.25
+			spark.x, spark.y = tip[1], tip[2]
+			spark.vx, spark.vy = (math.random() * 2 - 1) * 22, -(18 + math.random() * 22)
+			spark.size = 2 + math.random() * 1.5
+			Kit().Fill(spark.tex, coin, 1)
+			self:Centre(spark.tex, tip[1], tip[2], spark.size)
+			spark.tex:Show()
+		end
+		if self.liveArrow then
+			Anim.Pulse(self.liveArrow)
+		end
+	end
+	local tag = self:FreeTag()
+	tag.t, tag.still = 0, reduced
+	tag.x, tag.y = tip[1] - 8, math.max(tip[2], self.s.T + TAG_RISE)
+	tag.fs:SetFont(Kit().FONT, 9)
+	tag.fs:SetText(text)
+	Kit().Ink(tag.fs, self.theme.text)
+	PlaceTag(self, tag, 0, reduced and 1 or 0)
+	tag.fs:Show()
+	tag.bg:Show()
+	self:Wake()
+end
+
+--------------------------------------------------------------------------
+-- The ticker
+--------------------------------------------------------------------------
+
+-- True while the tip or the range is off its target, or a glint, spark or tag lives.
+function Chart:Busy()
+	local live, g = self.live, self.g
+	if live and g and not self.revealT and self.tip
+		and (self.tip ~= live.value or self.vel ~= 0 or self.lo ~= g.lo or self.hi ~= g.hi) then
+		return true
+	end
+	if self.glintT then
+		return true
+	end
+	for _, spark in ipairs(self.sparks) do
+		if spark.t then return true end
+	end
+	for _, tag in ipairs(self.tags) do
+		if tag.t then return true end
+	end
+	return false
+end
+
+-- One frame: the spring and the rescale (not while a reveal runs), then the effects.
+function Chart:Tick(dt)
+	local live, g = self.live, self.g
+	if live and g and self.plot and not self.revealT and self.tip then
+		local tip, vel, lo, hi = live.value, 0, g.lo, g.hi
+		if not Anim.Reduced() then
+			tip, vel = Anim.Spring(self.tip, self.vel, live.value, dt)
+			lo = Anim.Approach(self.lo, g.lo, dt, Anim.SCALE_RATE)
+			hi = Anim.Approach(self.hi, g.hi, dt, Anim.SCALE_RATE)
+		end
+		local rescale, moved = lo ~= self.lo or hi ~= self.hi, tip ~= self.tip
+		self.tip, self.vel, self.lo, self.hi = tip, vel, lo, hi
+		local crossed = self:CheckCross()
+		if rescale then
+			self:Layout()
+		elseif moved or crossed then
+			self:DrawLive()
+		end
+	end
+	self:StepFx(dt)
+	if not self:Busy() then
+		self:Sleep()
+	end
+end
+
+function Chart:Wake()
+	if not self:Busy() then
+		self:Sleep()
+		return
+	end
+	if not self.ticking then
+		self.ticking = true
+		self.ticker:SetScript("OnUpdate", function(_, dt)
+			if not ns.Protect(self.Tick, self, dt) then
+				self:Sleep()
+			end
+		end)
+	end
+end
+
+function Chart:Sleep()
+	self.ticking = false
+	self.ticker:SetScript("OnUpdate", nil)
 end
 
 --------------------------------------------------------------------------
@@ -587,6 +999,10 @@ function Chart:Clear()
 	Kit().PoolBegin(self)
 	Kit().PoolFinish(self)
 	self.g, self.xy, self.money, self.hits = nil, nil, {}, {}
+	self.live, self.plot, self.liveRun, self.glintT = nil, nil, nil, nil
+	self:DrawLive()
+	self:StopFx()
+	self:Sleep()
 end
 
 -- The panel's click-through turns the hover off with the rest of its mouse.
@@ -604,5 +1020,12 @@ function Chart.New(parent, style)
 	local chart = setmetatable({ style = style, s = STYLE[style] or STYLE.full, pools = {}, mouse = true,
 		reveal = {}, hits = {}, money = {} }, Chart)
 	chart.frame = CreateFrame("Frame", nil, parent)
+	-- The live run's regions, pooled apart from the base draw so a frame of the
+	-- spring re-lays only them. It shares the frame and the Chart methods.
+	chart.layer = setmetatable({ style = style, s = chart.s, pools = {}, reveal = {}, frame = chart.frame }, Chart)
+	-- Drives the live tip, the rescale, the glint, sparks and tags; its OnUpdate is
+	-- set only while one of them moves (Wake / Sleep).
+	chart.ticker = CreateFrame("Frame", nil, chart.frame)
+	chart.sparks, chart.tags = {}, {}
 	return chart
 end

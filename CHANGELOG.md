@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- The graph's live run springs up with sparks and a +gold tag on each loot; the graph eases when it rescales.
 - Panel size setting (80-200%); the panel keeps its top-left corner when resized.
 - **New session from the glance panel.** A gold flag in the panel's top row does what
   the window's "Start new session" does. Click it once to arm it (it turns amber),

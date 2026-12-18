@@ -16,7 +16,9 @@ local _, ns = ...
 --      the last 12 runs, or the whole session through the small switch at its top-left,
 --      and under it a 12 px tab that folds the strip away. Both choices are saved
 --      (db.hud.graphAll, db.hud.graph). The strip shows from two points on; the tab is
---      always the last row, and nothing of either shows before the first run.
+--      always the last row, and nothing of either shows before the first run. While a
+--      run is open its tip springs up with sparks and a "+gold" tag on each merged
+--      gain (UI.Gained, Chart:Gain); the chart keeps that motion across rebuilds.
 -- Everything shown comes from View.Panel (src/View.lua), which is tested; this file only
 -- places text and textures, so it is proven in game only. Colours come from the active
 -- theme (src/Theme.lua) and are read-only there. Motion goes through src/Anim.lua, which
@@ -1151,6 +1153,14 @@ local function ShowChip(shown)
 	end
 end
 
+-- The same merged amount on the graph strip: sparks and a "+gold" tag at the live
+-- tip (with reduce motion only the tag, which ShowChip's chip does not cover then).
+local function GraphGain(amount)
+	if w.chart and w.graph and w.graph:IsShown() then
+		w.chart:Gain(amount, "+" .. Money(amount))
+	end
+end
+
 -- Gold just gained: `key` is the source (a Stats.BUCKETS key), `amount` copper.
 -- A burst of fast loot becomes one chip; what is held shows from the ticker.
 function UI.Gained(key, amount)
@@ -1160,6 +1170,7 @@ function UI.Gained(key, amount)
 	local shown = Anim.Merge(chipState, GetTime(), amount, key)
 	if shown then
 		ShowChip(shown)
+		GraphGain(shown.amount)
 	end
 end
 
@@ -1170,6 +1181,7 @@ local function Flush()
 	local shown = Anim.Flush(chipState, GetTime())
 	if shown then
 		ShowChip(shown)
+		GraphGain(shown.amount)
 	end
 end
 

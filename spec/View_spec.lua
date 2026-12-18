@@ -508,6 +508,23 @@ describe("View", function()
 			assert.equal(13, #View.Graph(db, T + 9000, nil, true, true).points)
 		end)
 
+		it("tells the panel about the live run", function()
+			clear(T, 240, 10000)
+			Run.Finish(db, T + 300)
+			assert.is_nil(View.Graph(db, T + 400, nil, true).live)
+			Run.Enter(db, T + 600, "Me", false)
+			local live = View.Graph(db, T + 610, nil, true).live
+			assert.is_false(live.started)
+			assert.equal(0, live.value)
+			assert.equal(db.open.id, live.runID)
+			Run.Loot(db, T + 620, { id = 20, name = "Blue Sword", quality = 3, count = 1, value = 10000 })
+			live = View.Graph(db, T + 630, nil, true).live
+			assert.is_true(live.started)
+			assert.equal(Run.Market(db.open), live.value)
+			-- The window's graph has no live layer.
+			assert.is_nil(View.Graph(db, T + 630, "all").live)
+		end)
+
 		it("is empty with no runs", function()
 			assert.is_true(View.Graph(db, T, "all").empty)
 			assert.is_true(View.Graph(db, T, nil, true).empty)

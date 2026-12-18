@@ -69,6 +69,7 @@ function Anim.Reduced()
 	return type(hud) == "table" and hud.reduceMotion == true
 end
 
+-- Spring and Approach work in copper (the tip's gold, the plot's lo / hi): not for 0..1 values.
 -- Spring for the graph's live tip: overshoots once, then settles. Semi-implicit
 -- Euler (velocity first, then position). dt is clamped to 1/30 so a loading hitch
 -- cannot make it diverge. Returns pos, vel, settled; when settled it returns the
@@ -86,6 +87,7 @@ function Anim.Spring(pos, vel, target, dt)
 	return pos, vel, false
 end
 
+-- Copper units (the plot's lo / hi), like Spring: not for 0..1 values.
 -- Exponential approach, frame-rate independent: each call closes min(1, dt*rate)
 -- of the gap. Returns target once within eps of it, eps = max(1, |target| * 0.001)
 -- (the same tolerance as Spring, so a target of 0 still settles). Rate for scale.
