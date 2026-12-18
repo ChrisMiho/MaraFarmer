@@ -96,8 +96,11 @@ Data.dungeons = {
 	Dungeon("sm_arm", "SM Armory", 189, {
 		{ 3975, "Herod", 448 },
 	}, { map = 304 }),
+	-- Mograine and Whitemane are one encounter, over when Whitemane dies; Mograine
+	-- is listed so looting his corpse never counts him as trash.
 	Dungeon("sm_cath", "SM Cathedral", 189, {
 		{ 4542, "High Inquisitor Fairbanks", 449 },
+		{ 3976, "Scarlet Commander Mograine", nil, R },
 		{ 3977, "Mograine & Whitemane", 450 },
 	}, { map = 305 }),
 	Dungeon("rfd", "Razorfen Downs", 129, {

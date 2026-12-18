@@ -22,7 +22,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   - **Pickpocket and boxes are their own sources.** Pick Pocket loot (coin included)
     has its own row and colour, and no longer counts as a looted mob or a boss kill.
     Junkboxes and lockboxes opened from your bags count under Boxes, even when you
-    open them after walking out. Chests are under "Chests & other".
+    open them up to 15 minutes after walking out. Chests are under "Chests & other".
   - **Resets are caught more reliably.** Walking back into a reset instance starts a
     new run even when you missed the reset message, because the addon recognises the
     new instance copy. Walking back into the same copy (a vendor trip, a corpse run)

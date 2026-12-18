@@ -44,7 +44,8 @@ local _, ns = ...
 -- destroyed / destroyedValue,
 -- loot = { [itemID] = { name, q (quality), n (count), v (vendor each), w (worth each, latest pickup),
 -- wt (worth total, exact against marketValue),
--- b (bind type or nil), k (gathering kind or nil) } } (absent on older runs; partial on a run open across an upgrade),
+-- b (bind type or nil), k (gathering kind or nil), s (the run.by bucket it went in) } }
+-- (absent on older runs; partial on a run open across an upgrade),
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths,
 -- picks (successful Pick Pocket casts), boxes (boxes opened from the bags).
 
@@ -56,6 +57,13 @@ Run.STALE = 30 * 60       -- an open run untouched for this long is closed
 Run.DUPLICATE = 20        -- two kill reports for one boss inside this are one kill
 Run.KEEP_QUALITY = 3      -- item quality (rare) from which single drops are listed
 Run.KEEP_WORTH = 20000    -- ...and any drop worth this much copper, whatever its colour
+Run.BOX_AFTER = 15 * 60   -- a box opened this long after walking out still counts
+
+-- Whether a box opened now, outside, still belongs to the run: on the way to the
+-- vendor, not a lockbox bought and opened in town hours later.
+local function BoxTime(run, now)
+	return not run.inside and run.exitAt ~= nil and now - run.exitAt <= Run.BOX_AFTER
+end
 
 local function Touch(db, now)
 	db.lastAt = now
@@ -114,6 +122,12 @@ local function Same(a, b)
 	return (a == "sm" or b == "sm") and da ~= nil and dbase ~= nil and da.instanceID == dbase.instanceID
 end
 Run.SameDungeon = Same
+
+-- Whether two dungeon keys share an instance id (SM's wings and its stand-in).
+local function Family(a, b)
+	local da, dbase = ns.Data.byKey[a], ns.Data.byKey[b]
+	return a == b or (da ~= nil and dbase ~= nil and da.instanceID == dbase.instanceID)
+end
 
 local function Start(db, now, char, dungeon)
 	db.sessions = db.sessions or {}
@@ -238,16 +252,18 @@ end
 
 -- The player is inside dungeon `dungeon` (a Data key; Maraudon when nil).
 -- Returns the run, what happened ("same", "resume" or "new") and the run that
--- was closed to make room, if any. Inside "sm" and then a wing of it (the map
--- became known) is the same run, which takes the wing's key.
+-- was closed to make room, if any.
+-- Still inside, the map can only make the dungeon more exact: "sm" becomes its
+-- wing, and a run with no kill yet takes the wing reported. A run with kills
+-- keeps its wing, so a stray map id mid-clear never splits or relabels it.
 function Run.Enter(db, now, char, ghost, dungeon)
 	dungeon = dungeon or ns.Data.DEFAULT
 	local run = db.open
 	local same = run and Same(Run.Dungeon(run), dungeon)
-	if run and same and dungeon ~= "sm" then
-		run.dungeon = dungeon
-	end
-	if run and run.inside and same then
+	if run and run.inside and Family(Run.Dungeon(run), dungeon) then
+		if dungeon ~= "sm" and Run.Dungeon(run) ~= dungeon and (run.dungeon == "sm" or #run.kills == 0) then
+			run.dungeon = dungeon
+		end
 		Touch(db, now)
 		return run, "same"
 	end
@@ -258,6 +274,9 @@ function Run.Enter(db, now, char, ghost, dungeon)
 			or (#run.kills > 0 and not ghost)
 			or now - (run.lastAt or run.startAt) > Run.STALE
 		if not fresh then
+			if dungeon ~= "sm" then
+				run.dungeon = dungeon -- the stand-in, now known
+			end
 			run.inside = true
 			run.lastEntryAt = now
 			run.entries = run.entries + 1
@@ -435,7 +454,7 @@ end
 function Run.Loot(db, now, item)
 	local run = db.open
 	-- A box opened after walking out still belongs to the run it came from.
-	if not run or not (run.inside or item.source == "box") then
+	if not run or not (run.inside or (item.source == "box" and BoxTime(run, now))) then
 		return nil
 	end
 	local count = item.count or 1
@@ -448,7 +467,8 @@ function Run.Loot(db, now, item)
 	run.marketValue = (run.marketValue or (run.itemValue - (item.value or 0) * count)) + worth * count
 	run.quality[quality] = (run.quality[quality] or 0) + count
 	local gathered = item.kind ~= nil and ns.Data.Gathering(item.kind) ~= nil
-	local bucket = Bucket(run, gathered and item.kind or item.source or "other")
+	local key = gathered and item.kind or item.source or "other"
+	local bucket = Bucket(run, key)
 	bucket.items = bucket.items + (item.value or 0) * count
 	bucket.market = bucket.market + worth * count
 	bucket.count = bucket.count + count
@@ -464,7 +484,7 @@ function Run.Loot(db, now, item)
 		if not entry then
 			entry = {
 				name = item.name, q = quality, n = 0, v = item.value or 0, w = worth, wt = 0,
-				b = item.bind, k = item.kind,
+				b = item.bind, k = item.kind, s = key,
 			}
 			run.loot[item.id] = entry
 		end
@@ -524,10 +544,15 @@ function Run.Destroyed(db, now, count, value, worth, itemID)
 	run.destroyed = (run.destroyed or 0) + count
 	run.destroyedValue = (run.destroyedValue or 0) + value * count
 	run.itemValue = math.max(0, run.itemValue - value * count)
-	-- Greys come off the mobs' share: that is where junk drops from.
-	local bucket = Bucket(run, "mob")
-	bucket.items = math.max(0, bucket.items - value * count)
-	bucket.market = math.max(0, bucket.market - lost)
+	-- They come off the share of the source they were looted from (`s` on the
+	-- loot entry); greys of a run saved before that came from mobs. "other" is
+	-- what is left over (Stats.RunBuckets), so it needs no change.
+	local key = entry and entry.s or "mob"
+	if key ~= "other" then
+		local bucket = Bucket(run, key)
+		bucket.items = math.max(0, bucket.items - value * count)
+		bucket.market = math.max(0, bucket.market - lost)
+	end
 	if run.marketValue then
 		run.marketValue = math.max(0, run.marketValue - lost)
 	end
@@ -551,7 +576,7 @@ function Run.Money(db, now, delta, atMerchant, split)
 		else
 			run.spent = run.spent - delta
 		end
-	elseif delta > 0 and (run.inside or (split and (split.box or 0) > 0)) then
+	elseif delta > 0 and (run.inside or (split and (split.box or 0) > 0 and BoxTime(run, now))) then
 		if not run.inside then
 			split = { box = split.box }
 			delta = split.box
@@ -610,12 +635,14 @@ function Run.Picked(db, now)
 end
 
 -- The player opened a box from their bags (a loot window from an item).
+-- Returns the run that counted it, or nil (none open, or too long after the exit).
 function Run.Boxed(db, now)
 	local run = db.open
-	if run then
-		run.boxes = (run.boxes or 0) + 1
-		Touch(db, now)
+	if not run or not (run.inside or BoxTime(run, now)) then
+		return nil
 	end
+	run.boxes = (run.boxes or 0) + 1
+	Touch(db, now)
 	return run
 end
 

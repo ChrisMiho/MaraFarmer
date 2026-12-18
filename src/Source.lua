@@ -76,12 +76,14 @@ end
 -- sources = { { guid, npc, quantity } } } }; `bosses` is keyed by creature id;
 -- `kind`, when given, is the kind of every source in the window.
 -- The same window is reported more than once (LOOT_READY, then LOOT_OPENED),
--- so each source's share of each slot is only taken the first time.
-function Source.Add(pool, now, slots, bosses, kind)
+-- so each source's share of each slot is only taken the first time. `window`
+-- (optional) names the window: a stack of boxes shares one GUID, so the next box
+-- opened from it is a new window, not the same one reported again.
+function Source.Add(pool, now, slots, bosses, kind, window)
 	Expire(pool, now)
 	for _, slot in ipairs(slots) do
 		for _, from in ipairs(slot.sources) do
-			local key = tostring(from.guid) .. ":" .. tostring(slot.item or "coin")
+			local key = tostring(window or "") .. ":" .. tostring(from.guid) .. ":" .. tostring(slot.item or "coin")
 			if from.guid and not pool.seen[key] then
 				pool.seen[key] = now
 				local which = Source.Kind(from.guid, from.npc, bosses, kind)
@@ -119,10 +121,11 @@ function Source.ClaimItem(pool, now, itemID, count)
 	return "other"
 end
 
--- Whether money a loot window of this kind showed is waiting to be claimed.
+-- How much money loot windows of this kind showed that is waiting to be
+-- claimed (0 when none).
 function Source.Pending(pool, now, kind)
 	Expire(pool, now)
-	return (pool.coin[kind] or 0) > 0
+	return pool.coin[kind] or 0
 end
 
 -- Splits `amount` copper just looted between the kinds, in the proportions the

@@ -96,10 +96,24 @@ local function Announce(closed)
 	ns.Print(line .. ".")
 end
 
+local smWaits = 0 -- times CheckZone has waited for SM's map id (see below)
+local SM_WAITS = 3
+
 function Tracker.CheckZone()
 	local db = ns.db
 	local now = ns.Now()
 	local key, instanceName = CurrentDungeon()
+	-- Walking into SM with a run of one wing open: until the map id says which
+	-- wing this is, it could be that wing again or another. Wait a little for it
+	-- rather than resume the wrong run; if it never comes, carry on as "sm" (a
+	-- new copy still splits the run, Run.Copy).
+	local open = db.open
+	if key == "sm" and open and not open.inside and Run.Dungeon(open):find("^sm_") and smWaits < SM_WAITS then
+		smWaits = smWaits + 1
+		ns.After(1, Tracker.CheckZone)
+		return
+	end
+	smWaits = 0
 	if key then
 		local ghost = ns.Call(UnitIsDeadOrGhost, "player") == true
 		local run, what, closed = Run.Enter(db, now, Char(), ghost, key)
@@ -256,13 +270,12 @@ local GATHER_KEEP = 10                 -- seconds that window's items wait for t
 local gather = { at = 0, items = {} }
 
 -- Pick Pocket opens a loot window on a living creature. The first window after
--- the cast is the pocket's, and the second report of that same window
--- (LOOT_READY, then LOOT_OPENED) comes from the same creatures, so they are
--- remembered for a moment. Without this the mob would count as a looted corpse,
--- and a pickpocketed boss as a kill.
+-- the cast is the pocket's, and so is the second report of that same window
+-- (LOOT_READY, then LOOT_OPENED, before LOOT_CLOSED). Without this the mob would
+-- count as a looted corpse, and a pickpocketed boss as a kill.
 local PICK_WINDOW = 3 -- seconds after the cast its loot window opens in
-local PICK_SAME = 2   -- seconds the window's creatures are remembered for
-local pick = { at = 0, waiting = false, guids = {}, seenAt = 0 }
+local pick = { at = 0, waiting = false } -- window: the loot window that was the pocket's
+local window = 0 -- counts loot windows; LOOT_READY and LOOT_OPENED of one share it
 
 local function SpellName(spellID)
 	local get = (C_Spell and C_Spell.GetSpellName) or GetSpellInfo
@@ -386,7 +399,8 @@ local function RecordItem(link, count, retried, source, gathering)
 	if ns.Sound.Heard(item.source, item.kind) then
 		ns.Sound.Drop(quality, worth * count, link, note)
 	end
-	if item.quality == 0 then
+	-- Junk only takes greys looted inside (src/Junk.lua): not a box's, opened outside.
+	if item.quality == 0 and run.inside then
 		ns.Junk.Note(item.id)
 	end
 	Changed()
@@ -434,28 +448,22 @@ end
 
 -- The corpses the open loot window is for. One loot window covers every corpse
 -- in reach, and one slot can come from several of them.
--- Whether this window is a pickpocket: the first one after the cast, or the
--- same creatures reported again a moment later.
-local function IsPickpocket(guids, now)
-	if pick.waiting and now - pick.at <= PICK_WINDOW and #guids > 0 then
-		pick.waiting, pick.seenAt, pick.guids = false, now, {}
-		for _, guid in ipairs(guids) do
-			pick.guids[guid] = true
-		end
-		return true
-	end
-	if #guids == 0 or now - pick.seenAt > PICK_SAME then
-		return false
-	end
-	for _, guid in ipairs(guids) do
-		if not pick.guids[guid] then
-			return false
+-- Whether this window is a pickpocket: the first one after the cast (which
+-- disarms the cast, whatever the window shows), or the same window reported
+-- again. pick.window is cleared when the loot window closes, so a corpse looted
+-- from the same creature afterwards is a corpse.
+local function IsPickpocket(now)
+	if pick.waiting then
+		pick.waiting = false
+		if now - pick.at <= PICK_WINDOW then
+			pick.window = window
+			return true
 		end
 	end
-	return true
+	return pick.window == window
 end
 
-local boxesSeen = {} -- [item GUID] = true: each box counted once
+local boxesSeen = {} -- [window] = true: each opened box counted once
 
 local function OnLootOpened()
 	local db = ns.db
@@ -463,7 +471,7 @@ local function OnLootOpened()
 		return
 	end
 	local now = ns.Now()
-	local corpses, shown, guids, items = {}, {}, {}, {}
+	local corpses, shown, items = {}, {}, {}
 	local slots = ns.Call(GetNumLootItems) or 0
 	local unread = 0
 	for slot = 1, slots do
@@ -476,7 +484,6 @@ local function OnLootOpened()
 				local npc = ns.NpcID(guid)
 				if npc then
 					corpses[#corpses + 1] = { guid = guid, npc = npc }
-					guids[#guids + 1] = guid
 				elseif type(guid) == "string" and guid:find("^Item%-") then
 					items[guid] = true
 				elseif type(guid) ~= "string" or not guid:find("^GameObject") then
@@ -498,7 +505,7 @@ local function OnLootOpened()
 	if not inside and not box then
 		return
 	end
-	local pocket = inside and IsPickpocket(guids, now)
+	local pocket = inside and IsPickpocket(now)
 	-- The first creature says which instance copy this is (src/Run.lua).
 	if inside and corpses[1] then
 		local _, closed = Run.Copy(db, now, ns.CopyID(corpses[1].guid))
@@ -507,14 +514,11 @@ local function OnLootOpened()
 			Announce(closed)
 		end
 	end
-	ns.Source.Add(pool, now, shown, Data.Get(Run.Dungeon(db.open), db).bosses, pocket and "pick" or nil)
-	if box then
-		for guid in pairs(items) do
-			if not boxesSeen[guid] then
-				boxesSeen[guid] = true
-				Run.Boxed(db, now)
-				ns.Debug("opened a box")
-			end
+	ns.Source.Add(pool, now, shown, Data.Get(Run.Dungeon(db.open), db).bosses, pocket and "pick" or nil, window)
+	if box and not boxesSeen[window] then
+		boxesSeen[window] = true
+		if Run.Boxed(db, now) then
+			ns.Debug("opened a box")
 		end
 	end
 	if pocket then
@@ -546,9 +550,15 @@ local function OnMoney()
 		local delta = money - lastMoney
 		local split
 		local open = ns.db.open
-		if not atMerchant and delta > 0 and open
-			and (open.inside or ns.Source.Pending(pool, ns.Now(), "box")) then
+		local pendingBox = ns.Source.Pending(pool, ns.Now(), "box")
+		if not atMerchant and delta > 0 and open and (open.inside or pendingBox > 0) then
 			split = ns.Source.ClaimCoin(pool, ns.Now(), delta)
+			-- Outside, no more than the box showed: mail or a quest reward landing
+			-- in the same moment is not the box's. (A window that gave a count, not
+			-- copper, shows 1: no cap then.)
+			if not open.inside and pendingBox > 1 then
+				split.box = math.min(split.box, pendingBox)
+			end
 		end
 		if Run.Money(ns.db, ns.Now(), delta, atMerchant, split) then
 			local parts = {}
@@ -651,6 +661,11 @@ function Tracker.Start()
 	-- counted once by GUID, so hearing both is harmless.
 	ns.On("LOOT_READY", OnLootOpened)
 	ns.On("LOOT_OPENED", OnLootOpened)
+	-- The next window is a new one, even from the same creature or box stack.
+	ns.On("LOOT_CLOSED", function()
+		window = window + 1
+		pick.window = nil
+	end)
 
 
 	ns.On("UNIT_SPELLCAST_SUCCEEDED", OnSpellcast)

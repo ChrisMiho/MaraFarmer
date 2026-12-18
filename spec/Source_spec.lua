@@ -85,9 +85,18 @@ describe("Source", function()
 		Source.Add(pool, T, { { item = 3858, sources = { { guid = "GameObject-0-1-2-3-4-5", quantity = 2 } } } }, bosses)
 		assert.equal("box", Source.ClaimItem(pool, T, 7909, 1))
 		assert.equal("other", Source.ClaimItem(pool, T, 3858, 2))
-		assert.is_true(Source.Pending(pool, T, "box"))
+		assert.equal(900, Source.Pending(pool, T, "box"))
 		assert.equal(900, Source.ClaimCoin(pool, T + 1, 900).box)
-		assert.is_false(Source.Pending(pool, T + 1, "box"))
+		assert.equal(0, Source.Pending(pool, T + 1, "box"))
+	end)
+
+	it("takes a second box from the same stack as a new window", function()
+		local slots = { { sources = { { guid = "Item-0-0-0-0-77", quantity = 50 } } } }
+		Source.Add(pool, T, slots, bosses, nil, 1)
+		Source.Add(pool, T, slots, bosses, nil, 1) -- the same window reported again
+		assert.equal(50, Source.Pending(pool, T, "box"))
+		Source.Add(pool, T + 1, slots, bosses, nil, 2)
+		assert.equal(100, Source.Pending(pool, T + 1, "box"))
 	end)
 
 	it("files a whole pickpocket window as pickpocket, even from a boss", function()

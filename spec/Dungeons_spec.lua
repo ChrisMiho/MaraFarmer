@@ -206,4 +206,48 @@ describe("Runs in any dungeon", function()
 		Run.Migrate(emptied)
 		assert.same({}, ns.Data.Route(emptied, "maraudon"))
 	end)
+
+	it("ignores a stray wing map id mid-clear, but lets a run with no kill take the wing it is in", function()
+		local run = Run.Enter(db, T, "Me", false, "sm_gy")
+		Run.Enter(db, T + 5, "Me", false, "sm_lib")
+		assert.equal("sm_lib", run.dungeon)
+		Run.BossKill(db, T + 60, 3974, "Houndmaster Loksey", {})
+		local same, what = Run.Enter(db, T + 70, "Me", false, "sm_gy")
+		assert.equal("same", what)
+		assert.equal(run, same)
+		assert.equal("sm_lib", run.dungeon)
+	end)
+
+	it("never relabels a run that is being closed", function()
+		local run = Run.Enter(db, T, "Me", false, "sm")
+		Run.BossKill(db, T + 60, 3983, "Interrogator Vishas", {})
+		Run.Leave(db, T + 100)
+		local _, what, closed = Run.Enter(db, T + 200, "Me", false, "sm_cath")
+		assert.equal("new", what)
+		assert.equal(run, closed)
+		assert.equal("sm", closed.dungeon)
+	end)
+
+	it("does not credit a box opened long after walking out", function()
+		Run.Enter(db, T, "Me", false, "brd")
+		Run.Leave(db, T + 100)
+		local late = T + 100 + Run.BOX_AFTER + 1
+		assert.is_nil(Run.Boxed(db, late))
+		assert.is_nil(Run.Loot(db, late, { id = 7909, name = "Aquamarine", quality = 2, value = 400, source = "box" }))
+		assert.is_nil(Run.Money(db, late, 900, false, { box = 900 }))
+		assert.equal(0, db.open.coin)
+	end)
+
+	it("takes a destroyed grey off the share it was looted into", function()
+		Run.Enter(db, T, "Me", false, "brd")
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 2, value = 7, source = "pick" })
+		Run.Destroyed(db, T + 2, 2, 7, 7, 9)
+		local buckets = Stats.RunBuckets(db.open)
+		local sum = 0
+		for _, key in ipairs(Stats.BUCKETS) do
+			sum = sum + buckets[key].market
+		end
+		assert.equal(0, buckets.pick.market)
+		assert.equal(Run.Market(db.open), sum)
+	end)
 end)

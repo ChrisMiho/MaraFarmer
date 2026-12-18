@@ -316,7 +316,8 @@ describe("Run", function()
 			kind = "skin" })
 		Run.Loot(db, T + 3, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
 		local run, vendor, worth = db.open, 0, 0
-		assert.same({ name = "Thick Leather", q = 1, n = 5, v = 100, w = 950, wt = 4750, k = "skin" }, run.loot[4304])
+		assert.same({ name = "Thick Leather", q = 1, n = 5, v = 100, w = 950, wt = 4750, k = "skin", s = "skin" },
+			run.loot[4304])
 		for _, e in pairs(run.loot) do vendor, worth = vendor + e.n * e.v, worth + e.wt end
 		assert.equal(run.itemValue, vendor)
 		assert.equal(run.marketValue, worth)
