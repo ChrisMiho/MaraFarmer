@@ -139,7 +139,7 @@ function Junk.Sweep(clicked)
 			elseif not autoBlocked then
 				autoBlocked = true
 				ns.Print("The game will not let an addon destroy items by itself here."
-					.. " Use Destroy greys now in the settings (the cog), or /mf junk.")
+					.. " Use Destroy greys in the settings (the cog, Loot tab), or /mf junk.")
 			end
 		end
 	end)

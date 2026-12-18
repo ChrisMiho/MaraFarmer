@@ -784,10 +784,137 @@ function UI.Drop(item, worth)
 	end)
 end
 
--- The builders src/Window.lua shares, so both frames draw alike.
+-- A flat bordered button for the window and the settings; PaintButton colours it.
+local function FlatButton(parent, label, width, onClick)
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(width, BUTTON_HEIGHT)
+	button.bg = Solid(button, "BACKGROUND")
+	button.bg:SetAllPoints()
+	button.bg:SetColorTexture(1, 1, 1, 0.06)
+	button.edges = Border(button)
+	button.hover = button:CreateTexture(nil, "HIGHLIGHT")
+	button.hover:SetAllPoints()
+	button.text = Text(button, 10, "CENTER")
+	button.text:SetPoint("CENTER", 0, 0)
+	button.text:SetText(label)
+	button:SetScript("OnClick", function(self)
+		ns.Protect(onClick, self)
+	end)
+	return button
+end
+
+-- `edge` is the border's colour: the accent unless given (the red-edged button).
+local function PaintButton(button, t, edge)
+	FillAll(button.edges, edge or t.accent, 0.5)
+	Fill(button.hover, t.money.gold, 0.2)
+	Ink(button.text, t.text)
+end
+
+-- The crest of the window headers: a square texture for the faction emblems and
+-- a round-masked one for the neutral gem. PaintCrest shows the theme's.
+local function Crest(parent, size)
+	local box = CreateFrame("Frame", nil, parent)
+	box:SetSize(size, size)
+	box.square = box:CreateTexture(nil, "ARTWORK")
+	box.square:SetAllPoints()
+	box.round = box:CreateTexture(nil, "ARTWORK")
+	box.round:SetAllPoints()
+	Round(box, box.round)
+	return box
+end
+
+local function PaintCrest(box, key, t)
+	local round = key == "neutral"
+	local shown, hidden = round and box.round or box.square, round and box.square or box.round
+	shown:SetTexture(t.crest.texture)
+	shown:SetTexCoord(unpack(t.crest.coords))
+	shown:Show()
+	hidden:Hide()
+end
+
+-- An "x" in the top right corner; PaintClose gives it the theme's colours.
+local function CloseButton(parent, onClick)
+	local close = CreateFrame("Button", nil, parent)
+	close:SetSize(18, 18)
+	close.text = Text(close, 13, "CENTER")
+	close.text:SetPoint("CENTER", 0, 1)
+	close.text:SetText("x")
+	close:SetScript("OnClick", function()
+		ns.Protect(onClick)
+	end)
+	close:SetScript("OnEnter", function(self)
+		if self.theme then
+			Ink(self.text, self.theme.text)
+		end
+	end)
+	close:SetScript("OnLeave", function(self)
+		if self.theme then
+			Ink(self.text, self.theme.muted)
+		end
+	end)
+	return close
+end
+
+local function PaintClose(close, t)
+	close.theme = t
+	Ink(close.text, t.muted)
+end
+
+-- A strip of tabs standing on `line` (a 1px rule), from `x` along it, each
+-- `height` tall. defs: { { key, label } }. PaintTabs marks the one in front.
+local function Tabs(parent, line, x, height, defs, onSelect)
+	local tabs = {}
+	for _, def in ipairs(defs) do
+		local tab = CreateFrame("Button", nil, parent)
+		tab.key = def.key
+		tab.text = Text(tab, 10, "CENTER")
+		tab.text:SetPoint("CENTER", 0, 0)
+		tab.text:SetText(def.label:upper())
+		tab:SetSize(math.floor(tab.text:GetStringWidth() + 0.5) + 24, height)
+		tab:SetPoint("BOTTOMLEFT", line, "TOPLEFT", x, 0)
+		tab.bg = Solid(tab, "BACKGROUND")
+		tab.bg:SetAllPoints()
+		tab.line = Solid(tab, "ARTWORK")
+		tab.line:SetPoint("BOTTOMLEFT", 8, 0)
+		tab.line:SetPoint("BOTTOMRIGHT", -8, 0)
+		tab.line:SetHeight(2)
+		tab:SetScript("OnClick", function(self)
+			ns.Protect(onSelect, self.key)
+		end)
+		tab:SetScript("OnEnter", function(self)
+			if self.theme then
+				Ink(self.text, self.theme.text)
+			end
+		end)
+		tab:SetScript("OnLeave", function(self)
+			if self.theme then
+				Ink(self.text, self.on and self.theme.text or self.theme.muted)
+			end
+		end)
+		tabs[#tabs + 1] = tab
+		x = x + tab:GetWidth() + 2
+	end
+	return tabs
+end
+
+local function PaintTabs(tabs, current, t)
+	for _, tab in ipairs(tabs) do
+		local on = tab.key == current
+		tab.on, tab.theme = on, t
+		Fill(tab.bg, t.accent, 0.18)
+		tab.bg:SetShown(on)
+		Fill(tab.line, t.accent2)
+		tab.line:SetShown(on)
+		Ink(tab.text, on and t.text or t.muted)
+	end
+end
+
+-- The builders src/Window.lua and src/Settings.lua share, so the frames draw alike.
 UI.Kit = {
 	FONT = FONT, Text = Text, Solid = Solid, Ink = Ink, Fill = Fill, FillAll = FillAll, Code = Code,
 	Border = Border, Round = Round, Faded = Faded, QualityColour = QualityColour,
+	FlatButton = FlatButton, PaintButton = PaintButton, Crest = Crest, PaintCrest = PaintCrest,
+	CloseButton = CloseButton, PaintClose = PaintClose, Tabs = Tabs, PaintTabs = PaintTabs,
 }
 
 --------------------------------------------------------------------------
@@ -890,9 +1017,11 @@ function UI.Refresh()
 	end)
 end
 
--- Repaints the panel and the window in the chosen theme, each fading in over 0.3 s.
+-- Repaints the panel, the window and the settings in the chosen theme, each
+-- fading in over 0.3 s.
 function UI.ApplyTheme()
 	ns.Window.ApplyTheme()
+	ns.Settings.ApplyTheme()
 	if not frame then
 		return
 	end

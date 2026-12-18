@@ -41,7 +41,6 @@ local LOOT_ROWS = 15
 local WHEEL, FADE, THEME_FADE = 40, 0.25, 0.3
 local COALESCE = 0.5 -- seconds a burst of tracker refreshes is gathered into one draw
 local ARROW_UP, ARROW_DOWN = "Interface\\Buttons\\Arrow-Up-Up", "Interface\\Buttons\\Arrow-Down-Up"
-local MASK_ROUND = "neutral" -- the theme whose crest is a round-masked icon
 local WHITE = { 1, 1, 1 }
 
 local TAB_LIST = {
@@ -95,22 +94,10 @@ local function TipPair(left, right)
 	GameTooltip:AddDoubleLine(left, right, m[1], m[2], m[3], 1, 1, 1)
 end
 
--- A flat button in the theme's colours; Paint colours its border.
+-- A flat button in the theme's colours (Kit.FlatButton) with a themed tooltip;
+-- Paint colours its border.
 local function FlatButton(parent, label, width, onClick, tip)
-	local button = CreateFrame("Button", nil, parent)
-	button:SetSize(width, 18)
-	button.bg = Solid(button, "BACKGROUND")
-	button.bg:SetAllPoints()
-	button.bg:SetColorTexture(1, 1, 1, 0.06)
-	button.edges = Kit.Border(button)
-	button.hover = button:CreateTexture(nil, "HIGHLIGHT")
-	button.hover:SetAllPoints()
-	button.text = Text(button, 10, "CENTER")
-	button.text:SetPoint("CENTER", 0, 0)
-	button.text:SetText(label)
-	button:SetScript("OnClick", function(self)
-		ns.Protect(onClick, self)
-	end)
+	local button = Kit.FlatButton(parent, label, width, onClick)
 	if tip then
 		button.tip, button.data = function(text)
 			TipLine(text, theme.text)
@@ -997,14 +984,7 @@ end
 --------------------------------------------------------------------------
 
 local function DrawTabs()
-	for _, tab in ipairs(w.tabs) do
-		local on = tab.key == current
-		Fill(tab.bg, theme.accent, 0.18)
-		tab.bg:SetShown(on)
-		Fill(tab.line, theme.accent2)
-		tab.line:SetShown(on)
-		Ink(tab.text, on and theme.text or theme.muted)
-	end
+	Kit.PaintTabs(w.tabs, current, theme)
 end
 
 local function DrawPane(db, now)
@@ -1141,25 +1121,18 @@ local function Paint()
 	Fill(w.tabLine, theme.accent, 0.35)
 	Fill(w.footLine, WHITE, 0.06)
 
-	local round = key == MASK_ROUND
-	local shown, hidden = round and w.crestRound or w.crest, round and w.crest or w.crestRound
-	shown:SetTexture(theme.crest.texture)
-	shown:SetTexCoord(unpack(theme.crest.coords))
-	shown:Show()
-	hidden:Hide()
+	Kit.PaintCrest(w.crest, key, theme)
 
 	FillAll(w.drop.edges, theme.accent, 0.5)
 	w.drop.arrow:SetVertexColor(theme.muted[1], theme.muted[2], theme.muted[3])
 	Ink(w.session, theme.text)
 	Ink(w.info, theme.muted)
 	Ink(w.prices, theme.muted)
-	Ink(w.close.text, theme.muted)
+	Kit.PaintClose(w.close, theme)
 	Ink(w.footer, theme.muted)
 	Ink(w.empty, theme.muted)
 	for _, button in ipairs(w.buttons) do
-		FillAll(button.edges, theme.accent, 0.5)
-		Fill(button.hover, theme.money.gold, 0.2)
-		Ink(button.text, theme.text)
+		Kit.PaintButton(button, theme)
 	end
 	DrawTabs()
 end
@@ -1174,14 +1147,9 @@ local function BuildHeader()
 	w.header:SetPoint("TOPRIGHT", -1, -1)
 	w.header:SetHeight(HEADER - 1)
 
-	local box = CreateFrame("Frame", nil, frame)
-	box:SetSize(18, 18)
+	local box = Kit.Crest(frame, 18)
 	box:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -6)
-	w.crest = box:CreateTexture(nil, "ARTWORK")
-	w.crest:SetAllPoints()
-	w.crestRound = box:CreateTexture(nil, "ARTWORK")
-	w.crestRound:SetAllPoints()
-	Kit.Round(box, w.crestRound)
+	w.crest = box
 
 	-- The session dropdown: the label of what is shown and a down arrow.
 	local drop = CreateFrame("Button", nil, frame)
@@ -1214,21 +1182,10 @@ local function BuildHeader()
 	w.info = Text(frame, 10)
 	w.info:SetPoint("LEFT", drop, "RIGHT", 8, 0)
 
-	local close = CreateFrame("Button", nil, frame)
-	close:SetSize(18, 18)
-	close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
-	close.text = Text(close, 13, "CENTER")
-	close.text:SetPoint("CENTER", 0, 1)
-	close.text:SetText("x")
-	close:SetScript("OnClick", function()
+	local close = Kit.CloseButton(frame, function()
 		frame:Hide()
 	end)
-	close:SetScript("OnEnter", function()
-		Ink(close.text, theme.text)
-	end)
-	close:SetScript("OnLeave", function()
-		Ink(close.text, theme.muted)
-	end)
+	close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
 	w.close = close
 
 	w.prices = Text(frame, 9, "RIGHT")
@@ -1241,34 +1198,9 @@ local function BuildTabs()
 	w.tabLine:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(HEADER + TABS))
 	w.tabLine:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -(HEADER + TABS))
 	w.tabLine:SetHeight(1)
-	w.tabs = {}
-	local x = PAD - 4
-	for _, def in ipairs(TAB_LIST) do
-		local tab = CreateFrame("Button", nil, frame)
-		tab.key = def.key
-		tab.text = Text(tab, 10, "CENTER")
-		tab.text:SetPoint("CENTER", 0, 0)
-		tab.text:SetText(def.label:upper())
-		tab:SetSize(math.floor(tab.text:GetStringWidth() + 0.5) + 24, TABS - 4)
-		tab:SetPoint("BOTTOMLEFT", w.tabLine, "TOPLEFT", x, 0)
-		tab.bg = Solid(tab, "BACKGROUND")
-		tab.bg:SetAllPoints()
-		tab.line = Solid(tab, "ARTWORK")
-		tab.line:SetPoint("BOTTOMLEFT", 8, 0)
-		tab.line:SetPoint("BOTTOMRIGHT", -8, 0)
-		tab.line:SetHeight(2)
-		tab:SetScript("OnClick", function(self)
-			ns.Protect(Window.Select, self.key)
-		end)
-		tab:SetScript("OnEnter", function(self)
-			Ink(self.text, theme.text)
-		end)
-		tab:SetScript("OnLeave", function(self)
-			Ink(self.text, self.key == current and theme.text or theme.muted)
-		end)
-		w.tabs[#w.tabs + 1] = tab
-		x = x + tab:GetWidth() + 2
-	end
+	w.tabs = Kit.Tabs(frame, w.tabLine, PAD - 4, TABS - 4, TAB_LIST, function(key)
+		Window.Select(key)
+	end)
 end
 
 local function Share()

@@ -52,7 +52,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
   the best of them. `/mf sound` turns them off, `/mf sound test`
   plays them.
 - Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
-  greys now button (`/mf junk`). Off by default; only greys looted there are touched.
+  greys button in Settings, Loot (`/mf junk`). Off by default; only greys looted there are touched.
   A destroyed grey comes off your gold at the value it was counted at.
-- Settings window (the cog on the panel, or `/mf config`): sounds and their gold
-  cut-offs, which bosses make a full clear, theme and motion, and the panel options.
+- Settings window (the cog on the panel, or `/mf config`) in four small tabs: Look
+  (theme swatches, lock, click-through and animations, with the rarer panel options
+  under More), Sounds (on or off, the coin and cha-ching amounts as one-click choices,
+  a test, and pop-ups), Loot (auction prices and grey items) and Route (which bosses
+  make a full clear, with tracking notes under Troubleshooting). It opens on the tab
+  you last used, follows the theme, and changes save at once.

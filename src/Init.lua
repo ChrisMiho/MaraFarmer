@@ -16,7 +16,7 @@ ns.defaults = {
 	hud = {
 		shown = true, auto = true, rx = 620, ry = 260,
 		reduceMotion = false, locked = false, clickThrough = false,
-		toasts = true, shimmer = false, tab = "overview",
+		toasts = true, shimmer = false, tab = "overview", settingsTab = "look",
 	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
