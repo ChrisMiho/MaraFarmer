@@ -227,10 +227,14 @@ local function PanelLockout(db, now, char)
 	}
 end
 
--- The character the panel speaks for: the open run's, else the latest run's.
-local function PanelChar(db)
+-- The character the panel speaks for: the open run's, else `char` (the one
+-- logged in), else the latest run's.
+local function PanelChar(db, char)
 	if db.open then
 		return db.open.char
+	end
+	if char then
+		return char
 	end
 	local runs = Stats.Runs(db)
 	return runs[#runs] and runs[#runs].char
@@ -242,7 +246,9 @@ end
 -- lockout is the instance cap (PanelLockout); rhythm is how far the open run is
 -- through one 12-minute slot (not clamped); countdown is true while capped with
 -- no run in progress, when the panel shows the wait in place of the timer.
-function View.Panel(db, now)
+-- `char` (optional) is the logged-in character, whose cap is shown when no run
+-- is open; an open run's character always wins.
+function View.Panel(db, now, char)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
 	end
@@ -253,7 +259,7 @@ function View.Panel(db, now)
 		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
 		delta = Delta(s, all),
 	}
-	local char = PanelChar(db)
+	char = PanelChar(db, char)
 	if char then
 		p.lockout = PanelLockout(db, now, char)
 	end
@@ -390,8 +396,10 @@ end
 
 -- Overview, "where the gold came from": header = { perHour, delta, gold, est, runs,
 -- length }, sources and total (SourceRows), topItems (at most 3: id, name, q, n,
--- gold, value). `known` is the character's professions (see SourceRows). All time
--- has nothing to compare with, so no delta.
+-- gold, value), and pace = { perHour, avgCycle, capped, waited } (text; capped
+-- and waited nil when there were none), present only with 2 or more runs (see
+-- Lockout.Pace). `known` is the character's professions (see SourceRows). All
+-- time has nothing to compare with, so no delta.
 function View.Overview(db, now, sessionID, known)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	if s.runs == 0 then
@@ -599,7 +607,7 @@ function View.Runs(db, now, sessionID)
 			best = run == fastest, open = run == db.open,
 			cycle = ns.Duration(pace.cycles[run.id]), cycleValue = pace.cycles[run.id],
 			timeValue = Run.Time(run, now),
-			waited = pace.waits[run.id] and ("\226\167\151 waited " .. ns.Duration(pace.waits[run.id])) or nil,
+			waited = pace.waits[run.id] and ("waited " .. ns.Duration(pace.waits[run.id])) or nil,
 		}
 	end
 	return v

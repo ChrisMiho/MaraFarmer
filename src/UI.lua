@@ -1304,16 +1304,23 @@ UI.Kit = {
 -- The frame
 --------------------------------------------------------------------------
 
+local DING_LATE = 5 -- seconds after nextAt past which a freed slot is not announced
+
 -- Builds the panel's model and the graph's (the slow part: the stats run each time)
 -- and draws them.
 local function Rebuild(now)
-	-- Whichever rebuild first sees the capped wait over says so, once per nextAt.
+	-- Whichever rebuild first sees the capped wait over says so, once per nextAt;
+	-- more than a few seconds late (the panel was hidden) it stays quiet.
 	local prev = model and model.lockout and model.lockout.nextAt
-	model = View.Panel(ns.db, now)
+	-- With no run open, the cap shown is the logged-in character's.
+	model = View.Panel(ns.db, now, ns.Call(UnitName, "player"))
 	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
 	Draw(model, now)
 	if prev and now >= prev and last.freed ~= prev then
 		last.freed = prev
+		if now - prev >= DING_LATE then
+			return
+		end
 		if not Anim.Reduced() then
 			local c = theme.accent2
 			Anim.Flash(w.pipFlash, c[1] * 0.6, c[2] * 0.6, c[3] * 0.6)
