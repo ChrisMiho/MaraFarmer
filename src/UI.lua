@@ -324,6 +324,7 @@ local function ApplyMouse()
 	w.pips:EnableMouse(on)
 	w.fold:EnableMouse(on)
 	w.graphSwitch:EnableMouse(on)
+	w.deltaTip:EnableMouse(on)
 	w.chart:SetMouse(on)
 end
 
@@ -590,6 +591,19 @@ local function BuildRate(body)
 	w.arrow = body:CreateTexture(nil, "OVERLAY")
 	w.arrow:SetSize(12, 12)
 	w.arrow:SetPoint("RIGHT", w.delta, "LEFT", -1, 0)
+	-- A hover area over the rate's change (a text cannot take the mouse): it says what
+	-- the change is measured against. Off with click-through (ApplyMouse).
+	w.deltaTip = CreateFrame("Frame", nil, body)
+	w.deltaTip:SetPoint("TOPLEFT", w.arrow, "TOPLEFT", 0, 2)
+	w.deltaTip:SetPoint("BOTTOMRIGHT", w.delta, "BOTTOMRIGHT", 0, -2)
+	w.deltaTip:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("This session's gold per hour compared with your all-time gold per hour.", 1, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	w.deltaTip:HookScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
 	-- The kickoff's "last session ..." in the rate's place.
 	w.kick = Text(body, 12)
 	w.kick:SetPoint("TOPLEFT", body, "TOPLEFT", PAD, -13)
@@ -1266,12 +1280,14 @@ local function Draw(p, now)
 		CountUp(w.rate, "rate", p.perHourValue)
 	end
 	if p.delta and p.delta.flat then
-		w.delta:SetText(p.delta.pct .. " vs avg")
+		w.delta:SetText(p.delta.pct .. " vs all-time")
 		Ink(w.delta, theme.text)
 		w.arrow:Hide()
+		w.deltaTip:Show()
 	elseif p.delta then
 		local c = p.delta.up and theme.pos or theme.neg
-		w.delta:SetText(p.delta.pct .. " vs avg")
+		w.delta:SetText(p.delta.pct .. " vs all-time")
+		w.deltaTip:Show()
 		Ink(w.delta, c)
 		w.arrow:SetTexture(p.delta.up and "Interface\\Buttons\\Arrow-Up-Up" or "Interface\\Buttons\\Arrow-Down-Up")
 		w.arrow:SetVertexColor(c[1], c[2], c[3])
@@ -1279,6 +1295,7 @@ local function Draw(p, now)
 	else
 		w.delta:SetText("")
 		w.arrow:Hide()
+		w.deltaTip:Hide()
 	end
 
 	if not p.runID then

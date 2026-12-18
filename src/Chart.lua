@@ -56,8 +56,12 @@ ns.Chart = Chart
 
 local STYLE = {
 	full = { L = 30, R = 18, T = 26, B = 16, line = 2, glow = 6 },
-	mini = { L = 9, R = 42, T = 8, B = 6, line = 2, glow = 6 },
+	-- R = the label's right gutter (LABEL_EDGE) + the widest label ("999g 99s" at 10 pt,
+	-- about 52 px) + a gap of 6 + the sparkle's arm (BEST_ARM, 7): the last gold label
+	-- never touches the marker, the live tip or the strip's edge.
+	mini = { L = 9, R = 72, T = 8, B = 6, line = 2, glow = 6 },
 }
+local LABEL_EDGE = 6         -- px between the mini strip's right edge and the last gold label
 local STEPS = 8          -- curve samples per span between points
 local COLUMN = 2         -- fill column width, px
 local DASH, GAP = 3, 4   -- the average line
@@ -404,7 +408,7 @@ function Chart:Point(p, x, y, theme, n, last, money, axis)
 			self:Reveal(x, self:Icon(Kit().ARROW_UP, x, y - 5, 8, marker))
 		end
 		if last then
-			self:Reveal(x, self:Label(p.money, self.width - 5, y, 10, tone, "RIGHT"))
+			self:Reveal(x, self:Label(p.money, self.width - LABEL_EDGE, y, 10, tone, "RIGHT"))
 		end
 	end
 	return label
@@ -804,7 +808,7 @@ function Chart:DrawLive(register)
 		-- The gold counts up with the tip (never past the value, through the overshoot).
 		local tone = p.above == nil and theme.text or (p.above and theme.pos or theme.neg)
 		local money = live.started and ns.Gold(math.min(self.tip, live.value), COLOUR) or p.money
-		layer:Label(money, self.width - 5, b[2], 10, live.started and tone or theme.muted, "RIGHT")
+		layer:Label(money, self.width - LABEL_EDGE, b[2], 10, live.started and tone or theme.muted, "RIGHT")
 		if register then
 			for _, pool in pairs(layer.pools) do
 				for i = 1, pool.used do
