@@ -236,3 +236,60 @@ function Graph.Points(db, _, opts)
 	end
 	return Finish(model)
 end
+
+-- One coordinate of a uniform Catmull-Rom span from p1 to p2, at t in [0, 1].
+local function Spline(p0, p1, p2, p3, t)
+	local t2, t3 = t * t, t * t * t
+	return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+		+ (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+end
+
+-- A smooth curve { {x, y}, ... } through `pts` (screen points), `steps` samples per
+-- span. A span at either end has no neighbour on one side, so a phantom point mirrors
+-- the inner point through the end point; with two points the curve is a straight line.
+function Graph.Smooth(pts, steps)
+	local curve = {}
+	local n = #pts
+	if n == 0 then
+		return curve
+	end
+	for i = 1, n - 1 do
+		local p1, p2 = pts[i], pts[i + 1]
+		local p0 = pts[i - 1] or { 2 * p1[1] - p2[1], 2 * p1[2] - p2[2] }
+		local p3 = pts[i + 2] or { 2 * p2[1] - p1[1], 2 * p2[2] - p1[2] }
+		for s = 0, steps - 1 do
+			local t = s / steps
+			curve[#curve + 1] = {
+				Spline(p0[1], p1[1], p2[1], p3[1], t),
+				Spline(p0[2], p1[2], p2[2], p3[2], t),
+			}
+		end
+	end
+	curve[#curve + 1] = { pts[n][1], pts[n][2] }
+	return curve
+end
+
+-- The y of `curve` at screen x: linear between the samples either side of x, clamped
+-- to the first and last y. nil for an empty curve.
+function Graph.YAt(curve, x)
+	local n = #curve
+	if n == 0 then
+		return nil
+	end
+	if x <= curve[1][1] then
+		return curve[1][2]
+	end
+	if x >= curve[n][1] then
+		return curve[n][2]
+	end
+	for i = 1, n - 1 do
+		local a, b = curve[i], curve[i + 1]
+		if x <= b[1] then
+			if b[1] == a[1] then
+				return a[2]
+			end
+			return a[2] + (x - a[1]) / (b[1] - a[1]) * (b[2] - a[2])
+		end
+	end
+	return curve[n][2]
+end

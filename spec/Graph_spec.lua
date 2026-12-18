@@ -323,4 +323,54 @@ describe("Graph", function()
 			assert.equal(os.time({ year = 2026, month = 1, day = 5, hour = 0 }), Graph.Monday(at(11, 23)))
 		end)
 	end)
+
+	describe("curve", function()
+		local function near(a, b)
+			return math.abs(a - b) < 1e-9
+		end
+
+		it("curve passes through every point", function()
+			local pts = { { 0, 0 }, { 10, 50 }, { 20, 20 }, { 30, 80 } }
+			local curve = Graph.Smooth(pts, 8)
+			assert.equal(3 * 8 + 1, #curve)
+			for k, i in ipairs({ 1, 9, 17, 25 }) do
+				assert.is_true(near(pts[k][1], curve[i][1]))
+				assert.is_true(near(pts[k][2], curve[i][2]))
+			end
+		end)
+
+		it("one point returns that single point", function()
+			local curve = Graph.Smooth({ { 5, 7 } }, 8)
+			assert.equal(1, #curve)
+			assert.equal(5, curve[1][1])
+			assert.equal(7, curve[1][2])
+		end)
+
+		it("zero points returns an empty curve", function()
+			assert.equal(0, #Graph.Smooth({}, 8))
+			assert.is_nil(Graph.YAt(Graph.Smooth({}, 8), 3))
+		end)
+
+		it("two points give a straight line", function()
+			local curve = Graph.Smooth({ { 0, 10 }, { 100, 30 } }, 8)
+			assert.equal(9, #curve)
+			for _, p in ipairs(curve) do
+				assert.is_true(p[2] >= 10 - 1e-9 and p[2] <= 30 + 1e-9)
+				-- on the line y = 10 + 0.2 x
+				assert.is_true(near(p[2], 10 + 0.2 * p[1]))
+			end
+		end)
+
+		it("YAt returns the input y at an input x", function()
+			local pts = { { 0, 0 }, { 10, 50 }, { 20, 20 }, { 30, 80 } }
+			local curve = Graph.Smooth(pts, 8)
+			assert.is_true(near(50, Graph.YAt(curve, 10)))
+			assert.is_true(near(20, Graph.YAt(curve, 20)))
+		end)
+
+		it("YAt clamps left of the first x to the first y", function()
+			local curve = Graph.Smooth({ { 0, 10 }, { 100, 30 } }, 8)
+			assert.is_true(near(10, Graph.YAt(curve, -50)))
+		end)
+	end)
 end)
