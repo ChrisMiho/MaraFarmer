@@ -3,7 +3,9 @@ local _, ns = ...
 -- The settings window, opened from the panel's cog, the window's Settings button or
 -- /mf config. Four small tabs (settings mockup v3, approved by the user):
 --   Look    a theme list; the panel's lock, click-through, animations and drop
---           cards; under "More" showing the panel on entering, and reset position.
+--           cards, with how long a boss card stays and the worth a white or grey
+--           needs for its own row on it; under "More" showing the panel on
+--           entering, and reset position.
 --   Sounds  on / off, and a small table: each boss loot sound, the gold and silver
 --           a drop must be worth for it (typed), and a button to hear it.
 --   Loot    auction prices; the grey-item limit, the panel's trash can, a check of
@@ -673,6 +675,54 @@ local function SoundRow(pane, y, name, colour, kind, which)
 	return y - ROW
 end
 
+-- The boss card's row threshold (db.hud.cardRow, copper): the label, and under it
+-- gold and silver boxes like the sound table's, then "or more".
+local function CardRowRow(pane, y)
+	local db = ns.db
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	local height = ROW + BOX_H + 4
+	row:SetHeight(height)
+	local label = Text(row, 12)
+	label:SetPoint("TOPLEFT", 0, -5)
+	label:SetText("Own row for whites and greys worth")
+	local gold, silver
+	local function Commit()
+		local value = ns.ParseAmount(gold:GetText(), silver:GetText())
+		if value then
+			db.hud.cardRow = value
+		end
+		Changed()
+	end
+	gold = AmountBox(row, 3, Commit)
+	gold:SetPoint("TOPLEFT", 0, -ROW)
+	local g = CoinLetter(row, "g")
+	g:SetPoint("LEFT", gold, "RIGHT", 2, 0)
+	silver = AmountBox(row, 2, Commit)
+	silver:SetWidth(BOX_W - 8)
+	silver:SetPoint("LEFT", g, "RIGHT", 4, 0)
+	local s = CoinLetter(row, "s")
+	s:SetPoint("LEFT", silver, "RIGHT", 2, 0)
+	local more = Text(row, 10)
+	more:SetPoint("LEFT", s, "RIGHT", 5, 0)
+	more:SetText("or more")
+	drawers[#drawers + 1] = function(t)
+		Ink(label, t.text)
+		Ink(more, t.muted)
+		gold.Paint(t)
+		silver.Paint(t)
+		local goldText, silverText = Whole(tonumber(db.hud.cardRow) or ns.Card.THRESHOLD)
+		if not gold:HasFocus() then
+			gold:SetText(goldText)
+		end
+		if not silver:HasFocus() then
+			silver:SetText(silverText)
+		end
+	end
+	return y - height
+end
+
 local function SoundTable(pane, y)
 	local head1, head2 = Text(pane, 9), Text(pane, 9)
 	head1:SetPoint("TOPLEFT", 0, y)
@@ -1092,11 +1142,20 @@ function Contents.look(pane)
 	end, function(on)
 		db.hud.reduceMotion = not on
 	end)
-	y = SwitchRow(pane, y, "Drop cards", "a card under the panel for blue, epic or valuable drops", function()
-		return db.hud.toasts ~= false
-	end, function(on)
-		db.hud.toasts = on
+	y = SwitchRow(pane, y, "Drop cards", "boss loot cards, and a card for blue, epic or valuable mob drops",
+		function()
+			return db.hud.toasts ~= false
+		end, function(on)
+			db.hud.toasts = on
+		end)
+	y = SliderRow(pane, y, "Card stays for", 4, 30, 1, function()
+		return math.min(30, math.max(4, tonumber(db.hud.cardTime) or 10))
+	end, function(value)
+		db.hud.cardTime = value
+	end, function(value)
+		return value .. " s"
 	end)
+	y = CardRowRow(pane, y)
 	local more
 	more, y = Fold(pane, y, "More")
 	y = SwitchRow(more, y, "Show the panel when I enter the dungeon", "brings it back if you hid it with /mf",

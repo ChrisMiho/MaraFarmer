@@ -19,6 +19,11 @@ local _, ns = ...
 --      always the last row, and nothing of either shows before the first run. While a
 --      run is open its tip springs up with sparks and a "+gold" tag on each merged
 --      gain (UI.Gained, Chart:Gain); the chart keeps that motion across rebuilds.
+-- Under the panel hang the boss cards (UI.BossCard), newest on top, and under them the
+-- drop box (UI.Drop) for a mob's or other good drop. A card opens when a boss's corpse is
+-- in a loot window and fills as its items and coin arrive (src/Card.lua sorts the rows);
+-- a line along its bottom drains over db.hud.cardTime, hovering holds it, then it fades
+-- and the stack closes up. Both obey the "Drop cards" switch (db.hud.toasts).
 -- Everything shown comes from View.Panel (src/View.lua), which is tested; this file only
 -- places text and textures, so it is proven in game only. Colours come from the active
 -- theme (src/Theme.lua) and are read-only there. Motion goes through src/Anim.lua, which
@@ -32,7 +37,7 @@ local _, ns = ...
 -- built beside the panel's on those rebuilds, and it draws in only when its newest point,
 -- its point count or the switch changed (last.graphKey); every other draw is instant.
 
-local Run, View, Theme, Anim, Stats, Lockout = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats, ns.Lockout
+local Run, View, Theme, Anim, Stats, Lockout, Card = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats, ns.Lockout, ns.Card
 
 local UI = {}
 ns.UI = UI
@@ -47,6 +52,9 @@ local INNER_RULE = WIDTH - 2       -- the header rule's width (the rhythm bar)
 local AMBER = { 1, 0.70, 0.28 }    -- capped: the pips, the rule and the countdown
 local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
+local CARD_GAP, CARD_HEAD, CARD_ROW, CARD_LINE = 6, 22, 16, 2 -- boss card: gap, header, row, drain line
+local ROW_SLIDE, ROW_STAGGER, ROW_DX = 0.3, 0.38, 10 -- a row slides in from ROW_DX px right
+local CARD_FADE = 0.4                                 -- seconds a card takes to fade out
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
 local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
 local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
@@ -72,6 +80,9 @@ local drainAt                      -- when the draining pip's slot frees (nil wi
 local chipState = {}               -- Anim.Merge's state
 local chips, nextChip = {}, 1
 local toastToken = 0
+local cards = {}                   -- the boss cards up, newest first
+local cardPool, rowPool = {}, {}   -- card and row frames not in use
+local PaintCard                    -- colours a boss card (defined with the cards)
 local pending                      -- a coalesced rebuild is waiting
 local Redraw                       -- rebuilds and draws the panel now (defined with the frame)
 
@@ -831,6 +842,9 @@ local function Paint()
 		FillAll(chip.edges, theme.accent2, 0.6)
 	end
 	Anim.Gradient(w.toast.bg, "VERTICAL", Faded(theme.bg, 0.94), Faded(theme.panel, 0.94))
+	for _, card in ipairs(cards) do
+		PaintCard(card)
+	end
 end
 
 -- Segment widths from the values, rounded so they meet edge to edge.
@@ -1229,6 +1243,280 @@ function UI.Drop(item, worth)
 			toast:Hide()
 		end
 	end)
+end
+
+--------------------------------------------------------------------------
+-- Boss cards
+--------------------------------------------------------------------------
+
+-- Hangs the cards under the panel, newest on top, and the drop box under them.
+local function Stack()
+	local above = frame
+	for _, card in ipairs(cards) do
+		card:ClearAllPoints()
+		card:SetPoint("TOPRIGHT", above, "BOTTOMRIGHT", 0, -CARD_GAP)
+		above = card
+	end
+	w.toast:ClearAllPoints()
+	w.toast:SetPoint("TOPRIGHT", above, "BOTTOMRIGHT", 0, -CARD_GAP)
+end
+
+local function FindCard(npc)
+	for _, card in ipairs(cards) do
+		if card.npc == npc then
+			return card
+		end
+	end
+	return nil
+end
+
+-- Seconds a card stays: the setting, kept to the slider's 4 to 30.
+local function CardTime()
+	local t = tonumber(ns.db.hud.cardTime) or 10
+	return math.min(30, math.max(4, t))
+end
+
+local function ItemIcon(id)
+	local getIcon = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+	local icon = id and ns.Call(getIcon, id)
+	return (type(icon) == "number" or type(icon) == "string") and icon or UNKNOWN_ICON
+end
+
+local function NewRow()
+	local row = CreateFrame("Frame")
+	row:SetSize(INNER, CARD_ROW)
+	row.icon = row:CreateTexture(nil, "ARTWORK")
+	row.icon:SetSize(CARD_ROW - 2, CARD_ROW - 2)
+	row.icon:SetPoint("LEFT", 0, 0)
+	row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	row.value = Text(row, 11, "RIGHT")
+	row.value:SetPoint("RIGHT", 0, 0)
+	row.tag = Text(row, 9, "RIGHT")
+	row.tag:SetPoint("RIGHT", row.value, "LEFT", -4, 0)
+	row.tag:SetText("AH")
+	row.name = Text(row, 11)
+	return row
+end
+
+-- Writes one of Card.Rows' rows into a row frame, in the theme's colours.
+local function FillRow(row, r)
+	local named = r.kind == "item" or r.kind == "valuable"
+	row.icon:SetShown(named)
+	row.tag:SetShown(r.kind == "valuable" and r.ah == true)
+	row.name:ClearAllPoints()
+	row.name:SetPoint("LEFT", row, "LEFT", named and CARD_ROW + 3 or 0, 0)
+	row.name:SetPoint("RIGHT", row.tag:IsShown() and row.tag or row.value, "LEFT", -4, 0)
+	row.value:SetText(Money(r.value))
+	Ink(row.tag, theme.accent2)
+	if named then
+		local item, count = r.item, r.count or 1
+		row.icon:SetTexture(ItemIcon(item.id))
+		row.name:SetText("[" .. tostring(item.name) .. "]" .. (count > 1 and (" x" .. count) or ""))
+		row.name:SetTextColor(QualityColour(item.quality or 1))
+	elseif r.kind == "common" then
+		row.name:SetText("+ " .. r.n .. " common")
+		Ink(row.name, theme.muted)
+	else
+		row.name:SetText("Coin")
+		Ink(row.name, theme.accent)
+	end
+	row.data = r
+end
+
+-- Where a row sits: `dx` px right of its place while it slides in.
+local function PlaceRow(row, dx)
+	row:ClearAllPoints()
+	row:SetPoint("TOPLEFT", row:GetParent(), "TOPLEFT", PAD + (dx or 0), row.y)
+end
+
+function PaintCard(card)
+	Anim.Gradient(card.bg, "VERTICAL", Faded(theme.bg, 0.94), Faded(theme.panel, 0.94))
+	FillAll(card.edges, theme.accent, 0.55)
+	Ink(card.name, theme.accent)
+	Ink(card.total, theme.text)
+	Fill(card.line, theme.accent2, 0.8)
+	for _, row in pairs(card.rows) do
+		FillRow(row, row.data)
+	end
+end
+
+local function ReleaseCard(card)
+	for i, c in ipairs(cards) do
+		if c == card then
+			table.remove(cards, i)
+			break
+		end
+	end
+	card:SetScript("OnUpdate", nil)
+	card:Hide()
+	for _, row in pairs(card.rows) do
+		row:Hide()
+		row.start, row.data = nil, nil
+		rowPool[#rowPool + 1] = row
+	end
+	card.rows, card.model, card.npc = {}, nil, nil
+	cardPool[#cardPool + 1] = card
+	Stack()
+end
+
+-- Every frame while the card is up: rows sliding in, the line draining (held while
+-- the mouse is over the card), then the fade out.
+local function CardUpdate(card, dt)
+	local now = GetTime()
+	for _, row in pairs(card.rows) do
+		if row.start then
+			local p = (now - row.start) / ROW_SLIDE
+			if p >= 1 then
+				row.start = nil
+				row:SetAlpha(1)
+				PlaceRow(row, 0)
+			elseif p < 0 then
+				row:SetAlpha(0)
+			else
+				local e = Anim.EaseOut(p)
+				row:SetAlpha(e)
+				PlaceRow(row, ROW_DX * (1 - e))
+			end
+		end
+	end
+	if card.IsMouseOver and card:IsMouseOver() then
+		if card.fade then
+			card.fade = nil
+			card:SetAlpha(1)
+		end
+		return
+	end
+	card.left = card.left - dt
+	card.line:SetWidth(math.max(0.01, (WIDTH - 2) * math.max(0, card.left) / card.life))
+	if card.left > 0 then
+		return
+	end
+	if Anim.Reduced() then
+		ReleaseCard(card)
+		return
+	end
+	card.fade = (card.fade or 0) + dt
+	if card.fade >= CARD_FADE then
+		ReleaseCard(card)
+	else
+		card:SetAlpha(1 - card.fade / CARD_FADE)
+	end
+end
+
+local function NewCard()
+	local card = CreateFrame("Frame", nil, frame)
+	card:SetWidth(WIDTH)
+	card.bg = Solid(card, "BACKGROUND")
+	card.bg:SetAllPoints()
+	card.edges = Border(card)
+	card.name = Text(card, 12)
+	card.name:SetPoint("TOPLEFT", card, "TOPLEFT", PAD, -6)
+	card.total = Text(card, 12, "RIGHT")
+	card.total:SetPoint("TOPRIGHT", card, "TOPRIGHT", -PAD, -6)
+	card.name:SetPoint("RIGHT", card.total, "LEFT", -6, 0)
+	card.line = Solid(card, "ARTWORK")
+	card.line:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 1, 1)
+	card.line:SetHeight(CARD_LINE)
+	card.rows = {}
+	return card
+end
+
+-- Lays out the card's rows from Card.Rows, in its order. A row new to the card
+-- slides in, ROW_STAGGER after the last one started (or at once if that was
+-- longer ago); rows already up move to their new place without a slide.
+local function DrawCard(card)
+	local now, reduced = GetTime(), Anim.Reduced()
+	local list, total = Card.Rows(card.model, ns.db.hud.cardRow)
+	local seen = {}
+	for i, r in ipairs(list) do
+		local key = r.item or r.kind
+		seen[key] = true
+		local row = card.rows[key]
+		local new = row == nil
+		if new then
+			row = table.remove(rowPool) or NewRow()
+			row:SetParent(card)
+			card.rows[key] = row
+		end
+		FillRow(row, r)
+		row.y = -(CARD_HEAD + (i - 1) * CARD_ROW)
+		if new and not reduced then
+			row.start = math.max(now, card.lastStart + ROW_STAGGER)
+			card.lastStart = row.start
+			row:SetAlpha(0)
+			PlaceRow(row, ROW_DX)
+		elseif not row.start then
+			row:SetAlpha(1)
+			PlaceRow(row, 0)
+		end
+		row:Show()
+	end
+	for key, row in pairs(card.rows) do
+		if not seen[key] then
+			card.rows[key] = nil
+			row:Hide()
+			row.start, row.data = nil, nil
+			rowPool[#rowPool + 1] = row
+		end
+	end
+	card:SetHeight(CARD_HEAD + #list * CARD_ROW + 4 + CARD_LINE)
+	-- The total counts up until the last row has landed.
+	local seconds = math.max(TWEEN, card.lastStart + ROW_SLIDE - now)
+	Anim.Tween(card.total, card.shown, total, seconds, Money)
+	card.shown = total
+end
+
+-- A boss's loot window opened: a card for `npc` (its creature id) headed `name`.
+-- A second window on the same boss keeps its card and starts its time again.
+function UI.BossCard(npc, name)
+	if not frame or not frame:IsShown() or ns.db.hud.toasts == false or npc == nil then
+		return
+	end
+	local card = FindCard(npc)
+	if not card then
+		card = table.remove(cardPool) or NewCard()
+		card.npc, card.model = npc, Card.New(npc, name)
+		card.shown, card.lastStart = 0, -math.huge
+		-- Also stops a count left running from the card's last use.
+		Anim.Tween(card.total, 0, 0, 0, function()
+			return ""
+		end)
+		card:SetHeight(CARD_HEAD + 4 + CARD_LINE)
+		table.insert(cards, 1, card)
+		Stack()
+		PaintCard(card)
+		card:Show()
+		Anim.FadeIn(card, 0.3, 8)
+		card:SetScript("OnUpdate", function(self, dt)
+			ns.Protect(CardUpdate, self, dt)
+		end)
+	end
+	card.name:SetText(tostring(name or card.model.name or "?"))
+	card.life = CardTime()
+	card.left, card.fade = card.life, nil
+	card:SetAlpha(1)
+	card.line:SetWidth(WIDTH - 2)
+end
+
+-- A boss item arrived: `item` as given to Run.Loot, `worth` the value of one.
+-- Nothing when that boss has no card up.
+function UI.CardItem(npc, item, worth, count)
+	local card = npc ~= nil and FindCard(npc)
+	if not card then
+		return
+	end
+	Card.AddItem(card.model, item, worth or 0, count or item.count or 1)
+	DrawCard(card)
+end
+
+-- A boss's share of coin just looted, in copper.
+function UI.CardCoin(npc, copper)
+	local card = npc ~= nil and FindCard(npc)
+	if not card or type(copper) ~= "number" or copper <= 0 then
+		return
+	end
+	Card.AddCoin(card.model, copper)
+	DrawCard(card)
 end
 
 -- A flat bordered button for the window and the settings; PaintButton colours it.

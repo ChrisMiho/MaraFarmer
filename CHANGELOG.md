@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- A card for each boss's loot under the panel: highlighted items, valuable whites, the rest folded into one line, and coin; how long it stays and the row threshold are in Settings.
 - The graph's live run springs up with sparks and a +gold tag on each loot; the graph eases when it rescales.
 - Panel size setting (80-200%); the panel keeps its top-left corner when resized.
 - **New session from the glance panel.** A gold flag in the panel's top row does what
