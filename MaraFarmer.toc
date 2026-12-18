@@ -14,6 +14,7 @@ src\Data.lua
 src\Run.lua
 src\Source.lua
 src\Stats.lua
+src\Career.lua
 src\Lockout.lua
 src\Graph.lua
 src\Theme.lua
