@@ -23,6 +23,13 @@ describe("View", function()
 		Run.Leave(db, startAt + clearAt + 30)
 	end
 
+	it("clamps and rounds the panel scale", function()
+		assert.equal(1, View.Scale(nil))
+		assert.equal(0.8, View.Scale(0.5))
+		assert.equal(2, View.Scale(3))
+		assert.equal(1.25, View.Scale(1.27))
+	end)
+
 	it("is an empty state with no runs", function()
 		db = { runs = {} }
 		assert.is_true(View.Panel(db, T).empty)

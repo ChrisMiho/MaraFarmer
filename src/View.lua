@@ -30,6 +30,16 @@ local Run, Stats, Data, Lockout = ns.Run, ns.Stats, ns.Data, ns.Lockout
 local View = {}
 ns.View = View
 
+-- The panel's size setting, as a safe multiplier: 0.8 to 2, in steps of 0.05.
+-- Old saves have none (nil), and that means full size.
+function View.Scale(value)
+	if type(value) ~= "number" or value ~= value then
+		return 1
+	end
+	value = math.floor(value * 20 + 0.5) / 20
+	return math.max(0.8, math.min(2, value))
+end
+
 View.EMPTY = "No runs yet: walk into a dungeon to start"
 View.FOOTER = "Values: best of vendor / auction"
 View.PRICES = "Prices from Auctionator"

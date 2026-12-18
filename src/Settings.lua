@@ -36,6 +36,7 @@ local TOP, BOTTOM = 10, 10                -- the body's margins
 local ROW, ROW_SUB = 24, 30               -- a row, and one with a line under its label
 local SECTION = 20
 local SWITCH_W, SWITCH_H, KNOB = 30, 16, 12
+local SLIDER_H = 18                   -- a slider row adds this under its label
 local DROP_H, LIST_ROW, LIST_MAX = 22, 20, 8 -- a dropdown, its list's rows, the most shown at once
 local STRIP_W, STRIP_H = 34, 10           -- a theme's colour strip
 local BOX_W, BOX_H = 34, 18               -- a typed amount
@@ -205,6 +206,72 @@ local function SwitchRow(pane, y, label, sub, get, set, warn)
 	end)
 	drawers[#drawers + 1] = function(t, animate)
 		sw.Set(get() and true or false, t, animate)
+	end
+	return y - height
+end
+
+-- A label with a value to its right and a slider under it. `get()` gives the saved
+-- number, `set(value)` takes a new one while the thumb moves, and `format(value)`
+-- is the text shown on the right. min, max and step are in the same units as get.
+local function SliderRow(pane, y, label, min, max, step, get, set, format)
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	local height = ROW + SLIDER_H
+	row:SetHeight(height)
+	local name = Text(row, 12)
+	name:SetPoint("TOPLEFT", 0, -5)
+	name:SetText(label)
+	local shown = Text(row, 12)
+	shown:SetPoint("TOPRIGHT", 0, -5)
+	shown:SetJustifyH("RIGHT")
+	local slider = CreateFrame("Slider", nil, row)
+	slider:SetOrientation("HORIZONTAL")
+	slider:SetPoint("TOPLEFT", 0, -ROW - 2)
+	slider:SetPoint("TOPRIGHT", 0, -ROW - 2)
+	slider:SetHeight(SLIDER_H - 6)
+	slider:SetMinMaxValues(min, max)
+	slider:SetValueStep(step)
+	slider:SetObeyStepOnDrag(true)
+	local track = Solid(slider, "BACKGROUND")
+	track:SetPoint("LEFT", 0, 0)
+	track:SetPoint("RIGHT", 0, 0)
+	track:SetHeight(4)
+	local fill = Solid(slider, "ARTWORK")
+	fill:SetPoint("LEFT", track, "LEFT", 0, 0)
+	fill:SetHeight(4)
+	local thumb = Solid(slider, "OVERLAY")
+	thumb:SetSize(10, 14)
+	slider:SetThumbTexture(thumb)
+	local painting = false
+	local function Show(value)
+		shown:SetText(format(value))
+		local span = max - min
+		local share = span > 0 and (value - min) / span or 0
+		fill:SetWidth(math.max(1, (INNER) * share))
+	end
+	slider:SetScript("OnValueChanged", function(_, value)
+		if painting then
+			return
+		end
+		ns.Protect(function()
+			value = math.floor((value - min) / step + 0.5) * step + min
+			if value ~= get() then
+				set(value)
+				Changed()
+			end
+		end)
+	end)
+	drawers[#drawers + 1] = function(t)
+		Ink(name, t.text)
+		Ink(shown, t.muted)
+		Fill(track, WHITE, 0.12)
+		Fill(fill, t.accent2, 0.7)
+		Fill(thumb, t.accent2, 1)
+		painting = true
+		slider:SetValue(get())
+		painting = false
+		Show(get())
 	end
 	return y - height
 end
@@ -1003,6 +1070,13 @@ function Contents.look(pane)
 	picker:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
 	y = y - DROP_H - 10
 	y = Section(pane, y, "Panel")
+	y = SliderRow(pane, y, "Panel size", 80, 200, 5, function()
+		return math.floor(ns.View.Scale(db.hud.scale) * 100 + 0.5)
+	end, function(value)
+		ns.UI.SetScale(value / 100)
+	end, function(value)
+		return value .. "%"
+	end)
 	y = SwitchRow(pane, y, "Lock in place", nil, function()
 		return db.hud.locked
 	end, function(on)

@@ -254,6 +254,19 @@ local function Place()
 	frame:SetPoint("TOPRIGHT", UIParent, "CENTER", ns.db.hud.rx, ns.db.hud.ry)
 end
 
+-- Where the panel's top-right corner sits from the screen's centre, in the
+-- panel's own units (an offset is scaled by the frame it moves). Both go through
+-- screen pixels, so a panel that is not at scale 1 saves the right numbers.
+local function SaveCorner(rightPx, topPx)
+	local es = frame:GetEffectiveScale()
+	local px, py = UIParent:GetCenter()
+	if rightPx and topPx and px and es and es > 0 then
+		local ues = UIParent:GetEffectiveScale()
+		ns.db.hud.rx = math.floor((rightPx - px * ues) / es + 0.5)
+		ns.db.hud.ry = math.floor((topPx - py * ues) / es + 0.5)
+	end
+end
+
 local function DragStart()
 	if not ns.db.hud.locked then
 		frame:StartMoving()
@@ -263,10 +276,9 @@ end
 local function DragStop()
 	frame:StopMovingOrSizing()
 	local right, top = frame:GetRight(), frame:GetTop()
-	local px, py = UIParent:GetCenter()
-	if right and top and px then
-		ns.db.hud.rx = math.floor(right - px + 0.5)
-		ns.db.hud.ry = math.floor(top - py + 0.5)
+	local es = frame:GetEffectiveScale()
+	if right and top and es then
+		SaveCorner(right * es, top * es)
 	end
 	Place() -- dragging re-anchors the frame; pin it by its corner again
 end
@@ -303,6 +315,24 @@ function UI.SetTrash(on)
 	if frame then
 		PlaceTrash()
 	end
+end
+
+-- Resizes the panel (80 to 200 %) and keeps its top-left corner where it was on
+-- screen, so it grows to the right and down. The new corner is saved like a drag.
+function UI.SetScale(scale)
+	scale = View.Scale(scale)
+	ns.db.hud.scale = scale
+	if not frame then
+		return
+	end
+	local left, top = frame:GetLeft(), frame:GetTop()
+	local es = frame:GetEffectiveScale()
+	frame:SetScale(scale)
+	if left and top and es then
+		local newEs = frame:GetEffectiveScale()
+		SaveCorner(left * es + frame:GetWidth() * newEs, top * es)
+	end
+	Place()
 end
 
 function UI.SetLocked(locked)
@@ -1516,6 +1546,7 @@ local function Build()
 	end)
 
 	Paint()
+	frame:SetScale(View.Scale(ns.db.hud.scale))
 	Place()
 end
 

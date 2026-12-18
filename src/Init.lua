@@ -15,7 +15,7 @@ ns.defaults = {
 	-- theme is left nil for "follow the faction" (a nil cannot sit in a defaults table).
 	hud = {
 		shown = true, auto = true, rx = 620, ry = 260,
-		reduceMotion = false, locked = false, clickThrough = false,
+		scale = 1, reduceMotion = false, locked = false, clickThrough = false,
 		toasts = true, tab = "overview", settingsTab = "look",
 		graph = true, graphAll = false, -- the panel graph: unfolded, and the last 12 runs
 		trash = false, -- the panel's trash can (destroy next grey); off until turned on in settings
