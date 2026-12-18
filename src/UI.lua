@@ -19,8 +19,8 @@ local _, ns = ...
 -- change (a burst of loot is gathered into one rebuild, COALESCE s after the first;
 -- the chips and toasts answer at once), and every 15 s (the panel alone) for the
 -- drifting rate; the once-a-second tick only rewrites the timer. The graph's model is
--- built beside the panel's on those rebuilds, and it draws in only when its point count
--- or the switch changed (last.graphKey); every other draw is instant.
+-- built beside the panel's on those rebuilds, and it draws in only when its newest point,
+-- its point count or the switch changed (last.graphKey); every other draw is instant.
 
 local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
 
@@ -32,9 +32,6 @@ local INNER = WIDTH - PAD * 2      -- the bar's width
 local ICON, BAR_HEIGHT = 14, 7
 local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with only the rate
 local GRAPH, FOLD = 46, 12         -- the graph strip's height and the fold tab's
--- The fold tab's arrows (U+25B4 / U+25BE). Should the font lack them, the tab draws
--- the arrow textures instead (DrawFold).
-local FOLD_UP, FOLD_DOWN = "\226\150\180", "\226\150\190"
 local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
@@ -408,9 +405,8 @@ local function BuildRun(body)
 	w.legend = {}
 end
 
--- The fold tab's arrow and text take `c` together (the hover lifts both).
+-- The fold tab's arrow takes `c` (the hover lifts it).
 local function TintFold(c)
-	Ink(w.fold.text, c)
 	w.fold.arrow:SetVertexColor(c[1], c[2], c[3])
 end
 
@@ -481,12 +477,10 @@ local function BuildGraph(body)
 	hover:SetPoint("TOPLEFT", 1, -1)
 	hover:SetPoint("BOTTOMRIGHT", -1, 1)
 	hover:SetColorTexture(1, 1, 1, 0.03)
-	fold.text = Text(fold, 9, "CENTER")
-	fold.text:SetPoint("CENTER", 0, 0)
+	-- The arrow is a texture: the panel's font has no small triangle glyphs.
 	fold.arrow = fold:CreateTexture(nil, "OVERLAY")
 	fold.arrow:SetSize(10, 10)
 	fold.arrow:SetPoint("CENTER", 0, 0)
-	fold.arrow:Hide()
 	fold:SetScript("OnClick", function(self)
 		ns.Protect(function()
 			ns.db.hud.graph = not ns.db.hud.graph
@@ -730,13 +724,7 @@ end
 
 -- The fold tab's arrow: up to fold the strip away, down to bring it back.
 local function DrawFold(folded)
-	w.fold.text:SetText(folded and FOLD_DOWN or FOLD_UP)
-	local missing = (w.fold.text:GetStringWidth() or 0) < 1
-	w.fold.text:SetShown(not missing)
-	w.fold.arrow:SetShown(missing)
-	if missing then
-		w.fold.arrow:SetTexture(folded and UI.Kit.ARROW_DOWN or UI.Kit.ARROW_UP)
-	end
+	w.fold.arrow:SetTexture(folded and UI.Kit.ARROW_DOWN or UI.Kit.ARROW_UP)
 end
 
 -- Line 5 under the body: the strip (when unfolded and the graph has two points or
@@ -745,7 +733,8 @@ local function DrawGraph()
 	local g, on = graph, ns.db.hud.graph
 	local shown = on and g and not g.empty and #g.points >= 2 or false
 	if shown then
-		local key = #g.points .. ":" .. tostring(ns.db.hud.graphAll)
+		-- The newest point's key too: in LAST 12 the count stays 12 as runs come in.
+		local key = tostring(g.points[#g.points].key) .. ":" .. #g.points .. ":" .. tostring(ns.db.hud.graphAll)
 		w.graph:Show()
 		w.chart:Draw(g, WIDTH, GRAPH, key ~= last.graphKey)
 		last.graphKey = key

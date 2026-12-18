@@ -495,7 +495,9 @@ local function RunGraph(pane, db, now, y)
 	end
 	stats:SetText(text)
 	Ink(stats, theme.muted)
-	local height = math.max(120, VIEW - (y + 14))
+	-- Down to the foot of the view: the 4 px under the chart here and the 4 under
+	-- the pane (Draw.overview) are taken off, so it fits without scrolling.
+	local height = math.max(120, VIEW - (y + 14) - 8)
 	At(pane, pane.chart.frame, 0, y + 14)
 	local key = selected .. ":" .. #g.points .. ":" .. g.unit
 	pane.chart:Draw(g, INNER, height, key ~= pane.chartKey)
