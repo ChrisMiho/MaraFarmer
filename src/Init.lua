@@ -17,6 +17,7 @@ ns.defaults = {
 		shown = true, auto = true, rx = 620, ry = 260,
 		reduceMotion = false, locked = false, clickThrough = false,
 		toasts = true, tab = "overview", settingsTab = "look",
+		graph = true, graphAll = false, -- the panel graph: unfolded, and the last 12 runs
 	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
