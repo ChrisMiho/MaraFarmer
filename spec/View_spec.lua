@@ -313,4 +313,135 @@ describe("View", function()
 		assert.same({ 5000, 50000 }, { View.Thresholds(5000, 20000, "great", 50000) })
 		assert.same({ 0, 0 }, { View.Thresholds(5000, 20000, "great", 0) })
 	end)
+	describe("Graph", function()
+		local D = os.date
+
+		-- `n` runs of 240s a day apart... one hour apart within a session.
+		local function runs(n, start, step, coin)
+			for i = 0, n - 1 do
+				clear(start + i * step, 240, coin or 10000)
+			end
+		end
+
+		-- `n` sessions `step` apart, two runs each.
+		local function sessions(n, step)
+			for i = 0, n - 1 do
+				clear(T + i * step, 240, 10000)
+				clear(T + i * step + 600, 240, 10000)
+			end
+		end
+
+		it("titles the graph by its unit", function()
+			runs(3, T, 600)
+			assert.equal("GOLD PER RUN", View.Graph(db, T + 5000, "all").title)
+			db = { runs = {} }
+			runs(25, T, 1900)
+			assert.equal("GOLD PER RUN, HOURLY", View.Graph(db, T + 50000, View.DefaultSession(db)).title)
+			db = { runs = {} }
+			sessions(12, 3 * 3600)
+			local g = View.Graph(db, T + 90 * 3600, "all")
+			assert.equal("GOLD PER RUN, BY SESSION", g.title)
+		end)
+
+		it("titles the day, week and month rungs", function()
+			local DAY = 86400
+			for i = 0, 24 do clear(T + i * DAY / 2, 240, 10000) end
+			assert.equal("GOLD PER RUN, DAILY", View.Graph(db, T + 60 * DAY, "all").title)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * DAY * 2, 240, 10000) end
+			assert.equal("GOLD PER RUN, WEEKLY", View.Graph(db, T + 100 * DAY, "all").title)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * DAY * 8, 240, 10000) end
+			assert.equal("GOLD PER RUN, MONTHLY", View.Graph(db, T + 400 * DAY, "all").title)
+		end)
+
+		it("labels points by unit", function()
+			runs(3, T, 600)
+			local g = View.Graph(db, T + 5000, "all")
+			assert.equal("#3", g.points[3].label)
+			db = { runs = {} }
+			runs(25, T, 1900)
+			g = View.Graph(db, T + 50000, View.DefaultSession(db))
+			assert.equal("hour", g.unit)
+			local want = D("%I%p", g.points[1].at):lower():gsub("^0", "")
+			assert.equal(want, g.points[1].label)
+			db = { runs = {} }
+			sessions(12, 3 * 3600)
+			g = View.Graph(db, T + 90 * 3600, "all")
+			assert.equal("session", g.unit)
+			assert.equal(D("%b %d", g.points[1].at), g.points[1].label)
+			db = { runs = {} }
+			for i = 0, 24 do clear(T + i * 86400 / 2, 240, 10000) end
+			g = View.Graph(db, T + 60 * 86400, "all")
+			assert.equal("day", g.unit)
+			assert.equal(D("%b %d", g.points[2].at), g.points[2].label)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * 86400 * 2, 240, 10000) end
+			g = View.Graph(db, T + 100 * 86400, "all")
+			assert.equal("Week of " .. D("%b %d", ns.Graph.Monday(g.points[1].at)), g.points[1].label)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * 86400 * 8, 240, 10000) end
+			g = View.Graph(db, T + 400 * 86400, "all")
+			assert.equal(D("%b", g.points[1].at), g.points[1].label)
+		end)
+
+		it("tells a run tooltip", function()
+			clear(T, 240, 10000)
+			clear(T + 1000, 240, 10000)
+			clear(T + 2000, 240, 40000)
+			clear(T + 3000, 240, 10000)
+			local g = View.Graph(db, T + 4000, "all")
+			local tip = g.points[3].tip
+			assert.equal("Run #3", tip.title)
+			assert.equal("Gold", tip.pairs[1][1])
+			assert.equal(g.points[3].money, tip.pairs[1][2])
+			assert.same({ "Run time", "4:00" }, { tip.pairs[2][1], tip.pairs[2][2] })
+			local avg = g.avg
+			local want = ns.Pct(g.points[3].value / avg - 1)
+			assert.same({ "vs your average", want, true }, tip.pairs[3])
+			assert.is_true(g.points[3].above)
+			assert.is_false(g.points[1].above)
+			assert.same({ "Blue Sword", 3, 1 }, { tip.drops[1].name, tip.drops[1].q, tip.drops[1].n })
+		end)
+
+		it("marks an open run and has no vs pair without an average", function()
+			Run.Enter(db, T, "Me", false)
+			local g = View.Graph(db, T + 60, "all")
+			local p = g.points[1]
+			assert.equal("Run #1 (open)", p.tip.title)
+			assert.equal("-", p.tip.pairs[2][2])
+			assert.equal(2, #p.tip.pairs)
+			assert.is_nil(g.avgText)
+			assert.is_nil(p.above)
+		end)
+
+		it("tells a group tooltip", function()
+			sessions(12, 3 * 3600)
+			local g = View.Graph(db, T + 90 * 3600, "all")
+			local p = g.points[2]
+			assert.equal(p.label, p.tip.title)
+			assert.equal("Gold per run", p.tip.pairs[1][1])
+			assert.same({ "Runs", "2" }, { p.tip.pairs[2][1], p.tip.pairs[2][2] })
+			assert.equal("vs your average", p.tip.pairs[3][1])
+			assert.equal("Blue Sword", p.tip.drops[1].name)
+		end)
+
+		it("follows the default session for the panel and knows when it can switch", function()
+			runs(12, T, 600)
+			local g = View.Graph(db, T + 9000, nil, true, false)
+			assert.is_false(g.switchable)
+			assert.equal(12, #g.points)
+			db = { runs = {} }
+			runs(13, T, 600)
+			g = View.Graph(db, T + 9000, nil, true, false)
+			assert.is_true(g.switchable)
+			assert.equal(12, #g.points)
+			assert.equal(13, #View.Graph(db, T + 9000, nil, true, true).points)
+		end)
+
+		it("is empty with no runs", function()
+			assert.is_true(View.Graph(db, T, "all").empty)
+			assert.is_true(View.Graph(db, T, nil, true).empty)
+		end)
+	end)
 end)
