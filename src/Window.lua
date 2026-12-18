@@ -879,9 +879,9 @@ end
 -- Run, started, time and cycle, a column per route boss, then gold and deaths.
 local function RunColumns(names)
 	local columns = {
-		{ 12, 76, "LEFT", "Run" }, { 90, 66, "LEFT", "Started" }, { 156, 40, nil, "Time" }, { 198, 40, nil, "Cycle" },
+		{ 12, 60, "LEFT", "Run" }, { 74, 78, "LEFT", "Started" }, { 154, 44, nil, "Time" }, { 200, 44, nil, "Cycle" },
 	}
-	local from, to = 242, 412
+	local from, to = 246, 412
 	local width = (to - from) / math.max(1, #names)
 	for i, name in ipairs(names) do
 		columns[#columns + 1] = { math.floor(from + (i - 1) * width), math.floor(width) - 4, nil, name }
