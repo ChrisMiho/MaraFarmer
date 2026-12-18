@@ -448,4 +448,168 @@ describe("View", function()
 			assert.is_true(View.Graph(db, T, nil, true).empty)
 		end)
 	end)
+
+	describe("lockout and pace", function()
+		local L = os.time({ year = 2026, month = 1, day = 5, hour = 20 })
+		local TONIGHT = { 0, 907, 1728, 2554, 3330 }
+
+		local function quick(startAt, char)
+			Run.Enter(db, startAt, char or "Me", false)
+			Run.Money(db, startAt + 60, 1000, false)
+			Run.Leave(db, startAt + 90)
+			Run.Finish(db)
+		end
+
+		local function tonight()
+			for _, offset in ipairs(TONIGHT) do
+				quick(L + offset)
+			end
+		end
+
+		it("panel lockout shows the cap, the draining pip and the next time", function()
+			tonight()
+			local p = View.Panel(db, L + 3400)
+			assert.equal(5, p.lockout.used)
+			assert.is_true(p.lockout.capped)
+			assert.equal(5, #p.lockout.pips)
+			assert.equal("drain", p.lockout.pips[1].state)
+			assert.is_near(200 / 3600, p.lockout.pips[1].fill, 1e-9)
+			for i = 2, 5 do
+				assert.equal("used", p.lockout.pips[i].state)
+			end
+			assert.equal("Instances this hour: 5 of 5", p.lockout.tip.title)
+			assert.equal(5, #p.lockout.tip.lines)
+			assert.equal(os.date("%H:%M:%S", L) .. " Maraudon", p.lockout.tip.lines[1].left)
+			assert.equal("frees " .. os.date("%H:%M:%S", L + 3600), p.lockout.tip.lines[1].right)
+			assert.equal("Next run allowed at " .. os.date("%H:%M:%S", L + 3600), p.lockout.tip.foot)
+			assert.is_true(p.countdown)
+		end)
+
+		it("panel lockout has free pips and no countdown below the cap", function()
+			quick(L)
+			local p = View.Panel(db, L + 200)
+			assert.equal(1, p.lockout.used)
+			assert.equal("drain", p.lockout.pips[1].state)
+			assert.equal("free", p.lockout.pips[2].state)
+			assert.is_nil(p.lockout.tip.foot)
+			assert.is_nil(p.countdown)
+		end)
+
+		it("panel countdown waits for the open run to be cleared", function()
+			for i = 1, 4 do
+				quick(L + TONIGHT[i])
+			end
+			Run.Enter(db, L + TONIGHT[5], "Me", false)
+			local p = View.Panel(db, L + 3400)
+			assert.is_true(p.lockout.capped)
+			assert.is_nil(p.countdown)
+			Run.BossKill(db, L + 3350, GIZLOCK, "Tinkerer Gizlock", route)
+			Run.BossKill(db, L + 3360, ROTGRIP, "Rotgrip", route)
+			Run.BossKill(db, L + 3380, PRINCESS, "Princess Theradras", route)
+			assert.is_true(View.Panel(db, L + 3400).countdown)
+		end)
+
+		it("panel rhythm is the open run's place in the 12 minutes", function()
+			for i = 1, 4 do
+				quick(L + TONIGHT[i])
+			end
+			Run.Enter(db, L + TONIGHT[5], "Me", false)
+			local p = View.Panel(db, L + TONIGHT[5] + 360)
+			assert.equal(0.5, p.rhythm)
+			assert.equal("This run 6:00 of 12:00", p.lockout.tip.foot)
+		end)
+
+		it("panel speaks for the logged-in character outside a run", function()
+			tonight()
+			quick(L + 3400, "Alt")
+			local p = View.Panel(db, L + 3500, "Me")
+			assert.equal(5, p.lockout.used)
+			assert.is_true(p.lockout.capped)
+			assert.equal(1, View.Panel(db, L + 3500).lockout.used) -- latest run's: Alt
+		end)
+
+		it("panel speaks for the open run's character over the one asked for", function()
+			tonight()
+			Run.Enter(db, L + 3400, "Alt", false)
+			assert.equal(1, View.Panel(db, L + 3500, "Me").lockout.used)
+		end)
+
+		it("panel has no rhythm outside a run", function()
+			tonight()
+			assert.is_nil(View.Panel(db, L + 4000).rhythm)
+		end)
+
+		it("overview pace gives runs an hour and the average cycle", function()
+			tonight()
+			local v = View.Overview(db, L + 4000, db.session.id, {})
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			assert.equal(string.format("%.1f", pace.perHour), v.pace.perHour)
+			assert.equal("13:52", v.pace.avgCycle)
+			assert.is_nil(v.pace.capped)
+			assert.is_nil(v.pace.waited)
+		end)
+
+		it("overview pace is absent under two runs", function()
+			quick(L)
+			assert.is_nil(View.Overview(db, L + 200, "all", {}).pace)
+		end)
+
+		it("runs show each cycle and the wait", function()
+			tonight()
+			ns.Lockout.Block(db, L + 3500, "Me")
+			quick(L + 3800)
+			local v = View.Runs(db, L + 4000, db.session.id)
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			for i = 1, 5 do
+				assert.equal(ns.Duration(pace.cycles[v.rows[i].id]), v.rows[i].cycle)
+			end
+			assert.equal("-", v.rows[6].cycle)
+			assert.is_nil(v.rows[5].waited)
+			assert.equal(pace.cycles[v.rows[1].id], v.rows[1].cycleValue)
+			assert.is_truthy(v.rows[1].timeValue)
+			assert.is_nil(v.rows[6].cycleValue)
+			assert.equal("waited 5:00", v.rows[6].waited)
+		end)
+
+		it("session label carries the rate, and capped only with a block", function()
+			tonight()
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			local rate = ", " .. string.format("%.1f", pace.perHour) .. "/hr"
+			local label = View.SessionInfo(db, L + 4000).list[1].label
+			assert.is_truthy(label:find("5 runs" .. rate, 1, true))
+			assert.is_nil(label:find("capped", 1, true))
+			ns.Lockout.Block(db, L + 3500, "Me")
+			label = View.SessionInfo(db, L + 4000).list[1].label
+			assert.is_truthy(label:find("5 runs" .. rate .. ", capped", 1, true))
+		end)
+
+		it("session label has no rate for one run", function()
+			quick(L)
+			assert.is_nil(View.SessionInfo(db, L + 200).list[1].label:find("/hr", 1, true))
+		end)
+
+		it("records best session ends with runs an hour", function()
+			for i = 0, 3 do
+				clear(L + i * 700, 240, 5000)
+			end
+			local r = View.Records(db, L + 4000)
+			assert.is_truthy(r.rows[1].sub:find(" runs/hr$"))
+		end)
+
+		it("records best session leaves the rate off when there is none", function()
+			for i = 0, 3 do
+				clear(L + i * 700, 240, 5000)
+			end
+			local real = ns.Lockout.Pace
+			ns.Lockout.Pace = function(...)
+				local p = real(...)
+				p.perHour = nil
+				return p
+			end
+			local r = View.Records(db, L + 4000)
+			ns.Lockout.Pace = real
+			assert.is_nil(r.rows[1].sub:find("runs/hr", 1, true))
+			assert.is_nil(r.rows[1].sub:find("0.0", 1, true))
+		end)
+	end)
 end)

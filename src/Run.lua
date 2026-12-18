@@ -133,6 +133,9 @@ function Run.Finish(db, endAt)
 	end
 	run.inside, run.seen, run.combatSince, run.fights = nil, nil, nil, nil
 	if #run.kills == 0 and Run.Gold(run) == 0 then
+		-- Dropped from the history, but the entry still used an instance slot.
+		db.instances = db.instances or {}
+		db.instances[#db.instances + 1] = { at = run.startAt, char = run.char, name = "Maraudon" }
 		return nil
 	end
 	db.runs[#db.runs + 1] = run
