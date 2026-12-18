@@ -1,7 +1,14 @@
 local _, ns = ...
 
 -- The glance panel: four lines and a graph, about 250 px wide, that stay on screen while farming.
---   1. crest, "RUN n" (the crest is the brand), the run timer (a tick once cleared) and three icon buttons;
+--   1. crest, "RUN n" (the crest is the brand), five instance-cap pips, the run timer (a
+--      tick once cleared) and three icon buttons. A pip is filled for each instance entered
+--      this hour; the oldest drains from the top as its hour runs out, and hovering the pips
+--      lists them. Under the header the 2 px rule is a 12:00 rhythm bar while a run is open:
+--      it fills over one slot of the cap (Lockout.RHYTHM) up to a tick at its right end.
+--      When capped the pips and the rule turn amber, and with no run under way the timer
+--      becomes "next m:ss", the wait for the oldest slot to free; when it frees the panel
+--      rebuilds, the pips flash (not with reduce motion) and the coin sound plays;
 --   2. the session's gold per hour, large, and its change against the all-time rate;
 --   3. this run's gold ("est" when auction prices raised it) and the last split;
 --   4. a bar of this run's gold by source, with a legend; hovering it lists each source;
@@ -18,11 +25,12 @@ local _, ns = ...
 -- View.Panel runs the stats twice, so the panel is rebuilt when the tracker reports a
 -- change (a burst of loot is gathered into one rebuild, COALESCE s after the first;
 -- the chips and toasts answer at once), and every 15 s (the panel alone) for the
--- drifting rate; the once-a-second tick only rewrites the timer. The graph's model is
+-- drifting rate; the once-a-second tick only rewrites the timer, the countdown, the rhythm
+-- bar and the draining pip (from the saved free time, so no animation). The graph's model is
 -- built beside the panel's on those rebuilds, and it draws in only when its newest point,
 -- its point count or the switch changed (last.graphKey); every other draw is instant.
 
-local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
+local Run, View, Theme, Anim, Stats, Lockout = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats, ns.Lockout
 
 local UI = {}
 ns.UI = UI
@@ -32,6 +40,9 @@ local INNER = WIDTH - PAD * 2      -- the bar's width
 local ICON, BAR_HEIGHT = 14, 7
 local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with only the rate
 local GRAPH, FOLD = 46, 12         -- the graph strip's height and the fold tab's
+local PIP, PIP_GAP = 6, 2          -- an instance-cap pip's size and the gap between two
+local INNER_RULE = WIDTH - 2       -- the header rule's width (the rhythm bar)
+local AMBER = { 1, 0.70, 0.28 }    -- capped: the pips, the rule and the countdown
 local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
@@ -51,7 +62,8 @@ local QUALITY = {
 local frame, theme, themeKey, model
 local graph                        -- View.Graph's model for the strip, built beside `model`
 local w = {}                       -- the panel's regions
-local last = {}                    -- what was last drawn: rate, run, runID, split, graphKey
+local last = {}                    -- what was last drawn: rate, run, runID, split, graphKey, freed
+local drainAt                      -- when the draining pip's slot frees (nil with none)
 local chipState = {}               -- Anim.Merge's state
 local chips, nextChip = {}, 1
 local toastToken = 0
@@ -263,6 +275,7 @@ local function ApplyMouse()
 	w.bar:EnableMouse(on)
 	w.reset:EnableMouse(on)
 	w.window:EnableMouse(on)
+	w.pips:EnableMouse(on)
 	w.fold:EnableMouse(on)
 	w.graphSwitch:EnableMouse(on)
 	w.chart:SetMouse(on)
@@ -286,6 +299,79 @@ end
 -- Building
 --------------------------------------------------------------------------
 
+-- The instance cap's tooltip, from View.Panel's lockout.tip.
+local function PipsTooltip(owner)
+	local lockout = model and model.lockout
+	if not lockout then
+		return
+	end
+	local tip, m = lockout.tip, theme.muted
+	GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	GameTooltip:SetText(tip.title, theme.text[1], theme.text[2], theme.text[3])
+	for _, line in ipairs(tip.lines) do
+		GameTooltip:AddDoubleLine(line.left, line.right, 1, 1, 1, m[1], m[2], m[3])
+	end
+	if tip.foot then
+		local c = lockout.capped and AMBER or m
+		GameTooltip:AddLine(tip.foot, c[1], c[2], c[3])
+	end
+	GameTooltip:Show()
+end
+
+-- One round mask over `owner` for each of the textures. Quietly does nothing on a
+-- client without masks.
+local function RoundAll(owner, ...)
+	local textures = { ... }
+	pcall(function()
+		local mask = owner:CreateMaskTexture()
+		mask:SetTexture(MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(owner)
+		for _, tex in ipairs(textures) do
+			tex:AddMaskTexture(mask)
+		end
+	end)
+end
+
+-- The five instance-cap pips. Each is a disc (`ring`) with a smaller disc
+-- (`hole`) in the header's colour over it, which leaves a 1 px ring, and a
+-- `fill` that rises from the bottom. A flash texture behind them marks a slot
+-- coming free.
+local function BuildPips()
+	local pips = CreateFrame("Frame", nil, frame)
+	pips:SetSize(PIP * Lockout.LIMIT + PIP_GAP * (Lockout.LIMIT - 1), PIP)
+	pips:EnableMouse(true)
+	pips:RegisterForDrag("LeftButton")
+	pips:SetScript("OnDragStart", DragStart)
+	pips:SetScript("OnDragStop", DragStop)
+	pips:SetScript("OnEnter", PipsTooltip)
+	pips:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+	w.pips = pips
+	w.pipFlash = Solid(pips, "BACKGROUND")
+	w.pipFlash:SetPoint("TOPLEFT", pips, "TOPLEFT", -3, 3)
+	w.pipFlash:SetPoint("BOTTOMRIGHT", pips, "BOTTOMRIGHT", 3, -3)
+	w.pipFlash:SetAlpha(0)
+	w.pip = {}
+	for i = 1, Lockout.LIMIT do
+		local pip = CreateFrame("Frame", nil, pips)
+		pip:SetSize(PIP, PIP)
+		pip:SetPoint("LEFT", pips, "LEFT", (i - 1) * (PIP + PIP_GAP), 0)
+		pip.ring = pip:CreateTexture(nil, "ARTWORK", nil, 0)
+		pip.ring:SetAllPoints()
+		pip.hole = pip:CreateTexture(nil, "ARTWORK", nil, 1)
+		pip.hole:SetSize(PIP - 2, PIP - 2)
+		pip.hole:SetPoint("CENTER")
+		Round(pip, pip.hole)
+		pip.fill = pip:CreateTexture(nil, "ARTWORK", nil, 2)
+		pip.fill:SetPoint("BOTTOMLEFT")
+		pip.fill:SetPoint("BOTTOMRIGHT")
+		pip.fill:Hide()
+		RoundAll(pip, pip.ring, pip.fill)
+		w.pip[i] = pip
+	end
+end
+
 local function BuildHeader()
 	w.header = Solid(frame, "BORDER")
 	w.header:SetPoint("TOPLEFT", 1, -1)
@@ -295,6 +381,15 @@ local function BuildHeader()
 	w.rule:SetPoint("TOPLEFT", w.header, "BOTTOMLEFT")
 	w.rule:SetPoint("TOPRIGHT", w.header, "BOTTOMRIGHT")
 	w.rule:SetHeight(2)
+	-- The rhythm bar on the rule: a fill from the left and a tick at 12:00 (the right end).
+	w.ruleFill = Solid(frame, "ARTWORK")
+	w.ruleFill:SetPoint("TOPLEFT", w.rule, "TOPLEFT")
+	w.ruleFill:SetHeight(2)
+	w.ruleFill:Hide()
+	w.ruleTick = Solid(frame, "ARTWORK")
+	w.ruleTick:SetSize(1, 6)
+	w.ruleTick:SetPoint("TOPRIGHT", w.rule, "TOPRIGHT", 0, 2)
+	w.ruleTick:Hide()
 
 	-- The crest: a square texture for the faction emblems, a round-masked one for
 	-- the neutral gem.
@@ -331,17 +426,23 @@ local function BuildHeader()
 	w.tick:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
 	w.tick:Hide()
 
+	BuildPips()
+
 	w.title = Text(frame, 11)
 	w.title:SetPoint("LEFT", box, "RIGHT", 6, 0)
 	w.title:SetPoint("RIGHT", w.timer, "LEFT", -4, 0)
 end
 
--- The title runs up to the tick when it shows, else up to the timer.
+-- The pips sit left of the tick when it shows, else left of the timer, and the
+-- title runs up to the pips (or to what they would sit by when they are hidden).
 local function SetTick(shown)
 	w.tick:SetShown(shown)
+	local right = shown and w.tick or w.timer
+	w.pips:ClearAllPoints()
+	w.pips:SetPoint("RIGHT", right, "LEFT", -6, 0)
 	w.title:ClearAllPoints()
 	w.title:SetPoint("LEFT", w.box, "RIGHT", 6, 0)
-	w.title:SetPoint("RIGHT", shown and w.tick or w.timer, "LEFT", -4, 0)
+	w.title:SetPoint("RIGHT", w.pips:IsShown() and w.pips or right, "LEFT", -4, 0)
 end
 
 local function BuildRate(body)
@@ -597,6 +698,13 @@ local function Paint()
 	Anim.Gradient(w.header, "VERTICAL", Faded(theme.hdr2, 1), Faded(theme.hdr1, 1))
 	FillAll(w.edges, theme.accent, 0.55)
 	Fill(w.rule, theme.accent2)
+	Fill(w.ruleTick, theme.text, 0.6)
+	-- The pips' holes take the header's colour halfway up, where they sit.
+	local h1, h2 = theme.hdr1, theme.hdr2
+	local mid = { (h1[1] + h2[1]) / 2, (h1[2] + h2[2]) / 2, (h1[3] + h2[3]) / 2 }
+	for _, pip in ipairs(w.pip) do
+		Fill(pip.hole, mid)
+	end
 
 	local crest = theme.crest
 	local round = themeKey == "neutral"
@@ -755,7 +863,82 @@ local function DrawGraph()
 	return (shown and GRAPH or 0) + FOLD
 end
 
-local function Draw(p)
+-- A pip's fill rises from the bottom to `fill` (0 to 1) of its height.
+local function PipFill(pip, fill)
+	local height = PIP * math.min(math.max(fill, 0), 1)
+	if height < 0.5 then
+		pip.fill:Hide()
+		return
+	end
+	pip.fill:SetHeight(height)
+	pip.fill:Show()
+end
+
+-- The five pips from View.Panel's lockout: filled for a used slot, a faint ring
+-- for a free one, filled to `fill` for the draining one; all amber when capped.
+-- Saves when the draining slot frees, so the tick can drain it.
+local function DrawPips(lockout, now)
+	drainAt = nil
+	w.pips:SetShown(lockout ~= nil)
+	if not lockout then
+		return
+	end
+	local c = lockout.capped and AMBER or theme.accent2
+	for i, pip in ipairs(w.pip) do
+		local state = lockout.pips[i] or { state = "free", fill = 0 }
+		if state.state == "free" then
+			Fill(pip.ring, { 1, 1, 1 }, 0.35)
+			pip.hole:Show()
+			pip.fill:Hide()
+		else
+			Fill(pip.ring, c)
+			Fill(pip.fill, c)
+			pip.hole:SetShown(state.state == "drain")
+			PipFill(pip, state.state == "drain" and state.fill or 1)
+			if state.state == "drain" then
+				drainAt = now + state.fill * Lockout.WINDOW
+			end
+		end
+	end
+end
+
+-- The rhythm bar's fill: how far the run is through one slot of the cap, in the
+-- accent until 12:00 and muted past it.
+local function DrawRhythm(rhythm)
+	local width = math.floor(INNER_RULE * math.min(math.max(rhythm, 0), 1) + 0.5)
+	if width < 1 then
+		w.ruleFill:Hide()
+		return
+	end
+	w.ruleFill:SetWidth(width)
+	Fill(w.ruleFill, rhythm < 1 and theme.accent or theme.muted)
+	w.ruleFill:Show()
+end
+
+-- The header rule: amber when capped, a rhythm bar while a run is open, else
+-- solid as it always was.
+local function DrawRule(p)
+	local capped = p.lockout and p.lockout.capped
+	if p.rhythm and not capped then
+		Fill(w.rule, theme.accent2, 0.15)
+		DrawRhythm(p.rhythm)
+		w.ruleTick:Show()
+		return
+	end
+	Fill(w.rule, capped and AMBER or theme.accent2)
+	w.ruleFill:Hide()
+	w.ruleTick:Hide()
+end
+
+-- "next m:ss" in amber in the timer's place, until the oldest slot frees.
+local function DrawCountdown(nextAt, now)
+	w.timer:SetText("next " .. ns.Duration(math.max(nextAt - now, 0)))
+	Ink(w.timer, AMBER)
+end
+
+local function Draw(p, now)
+	DrawPips(p.lockout, now)
+	DrawRule(p)
 	if p.empty then
 		w.title:SetText("Waiting for a run")
 		w.timer:SetText("")
@@ -787,7 +970,11 @@ local function Draw(p)
 
 	if not p.runID then
 		w.title:SetText("SESSION")
-		w.timer:SetText("")
+		if p.countdown then
+			DrawCountdown(p.lockout.nextAt, now)
+		else
+			w.timer:SetText("")
+		end
 		SetTick(false)
 		w.run:Hide()
 		w.bar:Hide()
@@ -803,9 +990,14 @@ local function Draw(p)
 	w.run:Show()
 	w.bar:Show()
 	w.title:SetText(p.title)
-	w.timer:SetText(p.timer)
-	Ink(w.timer, p.cleared and theme.pos or theme.text)
-	SetTick(p.cleared)
+	if p.countdown then
+		DrawCountdown(p.lockout.nextAt, now)
+		SetTick(false)
+	else
+		w.timer:SetText(p.timer)
+		Ink(w.timer, p.cleared and theme.pos or theme.text)
+		SetTick(p.cleared)
+	end
 	CountUp(w.runGold, "run", p.runValue)
 	w.est:SetShown(p.est)
 	DrawSplit(p)
@@ -1131,23 +1323,57 @@ UI.Kit = {
 local function Rebuild(now)
 	model = View.Panel(ns.db, now)
 	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
-	Draw(model)
+	Draw(model, now)
+end
+
+-- The capped wait is over: the panel shows the freed slot, and says so once.
+local function Freed(now)
+	Rebuild(now)
+	if not Anim.Reduced() then
+		local c = theme.accent2
+		Anim.Flash(w.pipFlash, c[1] * 0.6, c[2] * 0.6, c[3] * 0.6)
+	end
+	if ns.db.sounds.on then
+		ns.Sound.Play("coin")
+	end
+end
+
+-- The once-a-second rewrite: the timer or the countdown, the rhythm bar and
+-- the draining pip.
+local function Second(now)
+	local run, p = ns.db.open, model
+	if not p then
+		return
+	end
+	if p.countdown and p.lockout.nextAt then
+		DrawCountdown(p.lockout.nextAt, now)
+	elseif run and p.runID == run.id then
+		w.timer:SetText(ns.Duration(Run.Time(run, now)))
+	end
+	if run and p.runID == run.id and p.rhythm and not (p.lockout and p.lockout.capped) then
+		DrawRhythm((now - run.startAt) / Lockout.RHYTHM)
+	end
+	if drainAt then
+		PipFill(w.pip[1], (drainAt - now) / Lockout.WINDOW)
+	end
 end
 
 local function Tick(elapsed)
 	local now = ns.Now()
+	local nextAt = model and model.lockout and model.lockout.nextAt
 	if Run.CloseStale(ns.db, now) then
 		elapsed.full = 0
 		UI.Refresh()
+	elseif nextAt and now >= nextAt and last.freed ~= nextAt then
+		last.freed = nextAt
+		elapsed.full = 0
+		Freed(now)
 	elseif elapsed.full >= FULL_REFRESH then
 		-- Only the panel: the window is refreshed on changes, not on a timer.
 		elapsed.full = 0
 		Rebuild(now)
 	else
-		local run = ns.db.open
-		if run and model and model.runID == run.id then
-			w.timer:SetText(ns.Duration(Run.Time(run, now)))
-		end
+		Second(now)
 	end
 end
 
