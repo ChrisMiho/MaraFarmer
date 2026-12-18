@@ -120,6 +120,35 @@ function ns.Gold(copper, opts)
 	return sign .. copper .. wrap.c:format("c")
 end
 
+-- The most a typed amount can be: 999g 99s.
+ns.MAX_AMOUNT = 9999900
+
+-- A gold and a silver amount typed into the settings, as copper; nil when either
+-- is not a whole number or both are empty (an empty one counts as 0). Silver past
+-- 99 carries into gold; the total is clamped to ns.MAX_AMOUNT.
+function ns.ParseAmount(goldText, silverText)
+	local function Read(text)
+		text = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
+		if text == "" then
+			return 0, true
+		end
+		if not text:match("^%d+$") then
+			return nil
+		end
+		-- Long digit strings would lose precision; anything this long is clamped anyway.
+		if #text > 9 then
+			return ns.MAX_AMOUNT, false
+		end
+		return tonumber(text), false
+	end
+	local gold, noGold = Read(goldText)
+	local silver, noSilver = Read(silverText)
+	if not gold or not silver or (noGold and noSilver) then
+		return nil
+	end
+	return math.min(gold * 10000 + silver * 100, ns.MAX_AMOUNT)
+end
+
 -- A time difference with its sign, "-0:12" or "+1:03" (ASCII: the game font has no minus sign).
 function ns.Signed(seconds)
 	if type(seconds) ~= "number" then

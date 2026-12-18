@@ -22,7 +22,7 @@ local _, ns = ...
 -- The tabs: Overview answers "where did the gold come from" (header, one row per
 -- source, top items); Runs holds the per-run table plus the kill-times timeline
 -- and the gold-per-run chart; Loot and Records are as named.
--- View.Choices serves the settings window: the chips for a sound threshold.
+-- View.Choices and View.Thresholds serve the settings window's sound thresholds.
 
 local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 
@@ -516,4 +516,15 @@ function View.Choices(presets, current)
 		Add(current)
 	end
 	return list
+end
+
+-- The two sound thresholds after one is typed: `which` is "good" (the coin) or
+-- "great" (the cha-ching). The coin never ends above the cha-ching, as Sound checks
+-- the cha-ching first and the coin could never play: raising the coin past it
+-- raises the cha-ching, lowering the cha-ching under it lowers the coin.
+function View.Thresholds(good, great, which, value)
+	if which == "good" then
+		return value, math.max(great, value)
+	end
+	return math.min(good, value), value
 end

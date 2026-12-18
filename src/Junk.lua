@@ -45,12 +45,40 @@ function Junk.Allowed(info, ah, known, keep)
 	return true
 end
 
+-- Sorts the bag slots (`slots`, a list of what Allowed takes, plus `name` or
+-- `link`) into the greys that may go and the ones only the worth limit keeps.
+-- `ahOf(info)` is the auction price of one. No game calls. Returns
+-- { can = n, allowed = { { info, ah } }, kept = { { name, ah } } }, where a kept
+-- item's `ah` is its stack's worth. The sweep and the settings' bag check both
+-- read this, so the count shown is what the button would do.
+function Junk.Split(slots, ahOf, known, keep)
+	local split = { can = 0, allowed = {}, kept = {} }
+	for _, info in ipairs(slots) do
+		if info.quality == 0 and info.itemID and known[info.itemID] and not info.isLocked then
+			local ah = ahOf(info)
+			if Junk.Allowed(info, ah, known, keep) then
+				split.allowed[#split.allowed + 1] = { info = info, ah = ah }
+			else
+				local name = info.name or (type(info.link) == "string" and info.link:match("%[(.-)%]"))
+				split.kept[#split.kept + 1] = {
+					name = name or ("item " .. tostring(info.itemID)),
+					ah = ah * (info.stackCount or 1),
+				}
+			end
+		end
+	end
+	split.can = #split.allowed
+	return split
+end
+
 local function SlotInfo(bag, slot)
 	local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
 	if not ok or type(info) ~= "table" then
 		return nil
 	end
 	return {
+		bag = bag,
+		slot = slot,
 		itemID = ns.Plain(info.itemID),
 		quality = ns.Plain(info.quality),
 		stackCount = ns.Plain(info.stackCount) or 1,
@@ -59,27 +87,43 @@ local function SlotInfo(bag, slot)
 	}
 end
 
+-- What is in the bags now, one entry per filled slot.
+local function Slots()
+	local list = {}
+	if not C_Container or not C_Container.GetContainerItemInfo then
+		return list
+	end
+	for bag = 0, 4 do
+		local count = ns.Call(C_Container.GetContainerNumSlots, bag) or 0
+		for slot = 1, count do
+			list[#list + 1] = SlotInfo(bag, slot)
+		end
+	end
+	return list
+end
+
+local function AuctionOf(info)
+	return info.link and ns.Tracker.AuctionPrice(info.link, nil)
+end
+
+-- The bag check the settings show: Junk.Split over the bags as they are now.
+function Junk.Check()
+	local db = ns.db
+	return Junk.Split(Slots(), AuctionOf, db.junk, db.junkKeep)
+end
+
 -- Every grey in the bags that may go: { bag, slot, itemID, count, value, worth, link }.
 local function Candidates()
-	local db = ns.db
 	local list = {}
-	for bag = 0, 4 do
-		local slots = ns.Call(C_Container.GetContainerNumSlots, bag) or 0
-		for slot = 1, slots do
-			local info = SlotInfo(bag, slot)
-			if info and info.quality == 0 and db.junk[info.itemID] then
-				local ah = info.link and ns.Tracker.AuctionPrice(info.link, nil)
-				if Junk.Allowed(info, ah, db.junk, db.junkKeep) then
-					local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(GetItem, info.itemID)
-					price = ok and ns.Plain(price) or 0
-					price = type(price) == "number" and price or 0
-					list[#list + 1] = {
-						bag = bag, slot = slot, itemID = info.itemID, count = info.stackCount,
-						value = price, worth = Run.Worth({ value = price, ah = ah }), link = info.link,
-					}
-				end
-			end
-		end
+	for _, item in ipairs(Junk.Check().allowed) do
+		local info = item.info
+		local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(GetItem, info.itemID)
+		price = ok and ns.Plain(price) or 0
+		price = type(price) == "number" and price or 0
+		list[#list + 1] = {
+			bag = info.bag, slot = info.slot, itemID = info.itemID, count = info.stackCount,
+			value = price, worth = Run.Worth({ value = price, ah = item.ah }), link = info.link,
+		}
 	end
 	return list
 end
