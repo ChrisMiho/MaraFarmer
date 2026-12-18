@@ -1780,7 +1780,9 @@ local function CheckLanding(now)
 	if not db.open then
 		return nil
 	end
-	local moment = ns.Landing.Check(db, now, ns.Data.Route(db, Run.Dungeon(db.open)))
+	-- The character as Run.Enter keeps it in run.char: never land on the alt.
+	local char = ns.Plain(ns.Call(UnitName, "player"))
+	local moment = ns.Landing.Check(db, now, ns.Data.Route(db, Run.Dungeon(db.open)), char)
 	if moment then
 		ns.Debug("run", db.open.id, "landed, tier", moment.tier)
 	end

@@ -7,7 +7,13 @@ local _, ns = ...
 -- (a loot window showed that boss as a source; run.bossLoot), in any order. A boss
 -- corpse with nothing on it opens no window, so walking out with every route boss
 -- dead lands it too. A dungeon with no route never lands. Landing never waits for
--- the run to close: logging to an alt or a new session would be the wrong moment.
+-- the run to close: logging to an alt or a new session would be the wrong moment,
+-- and a run never lands while another character is logged in (walking out to swap
+-- to the resetting alt sets inside = false too).
+--
+-- The loot window shows the boss before its items and coin arrive (separate events),
+-- so a run landing on loot waits SETTLE seconds after the last boss looted, to be
+-- judged with that boss's drop in it. Walking out needs no wait.
 --
 -- The landed run is judged into a tier (Landing.Tier) and the panel's graph plays
 -- that tier's moment. The tier is kept on the run (run.landed), so a reload does not
@@ -19,24 +25,33 @@ local Landing = {}
 ns.Landing = Landing
 
 Landing.QUIET, Landing.GOOD, Landing.GREAT, Landing.RICHEST = 0, 1, 2, 3
+Landing.SETTLE = 2 -- seconds after the last boss loot before a run lands on it
 
--- Whether `run` has landed on `route` ({ [bossID] = true }).
-function Landing.Ready(run, route)
+-- Whether `run` has landed on `route` ({ [bossID] = true }) at `now`. bossLoot holds
+-- when each boss was looted; `true` (saved before times were kept) is long ago.
+function Landing.Ready(run, route, now)
 	if not run or type(route) ~= "table" or next(route) == nil then
 		return false
 	end
-	local looted = run.bossLoot or {}
+	local looted, out, latest = run.bossLoot or {}, run.inside == false, nil
 	for id, on in pairs(route) do
 		if on then
 			if not Run.Killed(run, id) then
 				return false
 			end
-			if not looted[id] and run.inside ~= false then
+			local at = looted[id]
+			if not at and not out then
 				return false
+			end
+			if type(at) == "number" then
+				latest = latest and math.max(latest, at) or at
 			end
 		end
 	end
-	return true
+	if out or not latest then
+		return true
+	end
+	return type(now) == "number" and now - latest >= Landing.SETTLE
 end
 
 -- 3 richer than every other run of the dungeon, 2 richer than the session's other
@@ -71,10 +86,11 @@ end
 -- The open run's moment, once per tier: { tier, value, avg, was } (`was` the richest
 -- run beaten, tier 3 only), or nil. The average is the session's other runs' (the
 -- panel graph's dashed line); a session's first run, which has none, is judged
--- against the dungeon's other runs. `now` is not read: landing is not timed.
-function Landing.Check(db, _, route)
+-- against the dungeon's other runs. `char` is the logged-in character (run.char's
+-- kind): a run started by another never lands here.
+function Landing.Check(db, now, route, char)
 	local run = db.open
-	if not Landing.Ready(run, route) then
+	if not run or (run.char ~= nil and run.char ~= char) or not Landing.Ready(run, route, now) then
 		return nil
 	end
 	local dungeon = Run.Dungeon(run)

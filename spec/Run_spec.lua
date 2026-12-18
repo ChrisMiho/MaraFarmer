@@ -404,17 +404,18 @@ describe("Run", function()
 		assert.is_nil(db.open)
 		Run.Enter(db, T, "Me", false)
 		Run.BossLooted(db, T + 10, GIZLOCK)
-		assert.is_true(db.open.bossLoot[GIZLOCK])
+		assert.equal(T + 10, db.open.bossLoot[GIZLOCK])
 		assert.is_nil(db.open.bossLoot[ROTGRIP])
+		assert.equal(T + 10, db.lastAt)
 	end)
 
 	it("reads a run saved without bossLoot as not looted", function()
 		clear(T)
 		db.open.bossLoot = nil
 		db.open.inside = true
-		assert.is_false(ns.Landing.Ready(db.open, route))
+		assert.is_false(ns.Landing.Ready(db.open, route, T + 1000))
 		db.open.inside = false
-		assert.is_true(ns.Landing.Ready(db.open, route))
+		assert.is_true(ns.Landing.Ready(db.open, route, T + 1000))
 	end)
 end)
 

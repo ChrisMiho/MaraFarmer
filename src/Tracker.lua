@@ -575,6 +575,9 @@ local function OnLootOpened()
 	end
 	if looted then
 		Changed()
+		-- The run lands only once the boss's items and coin are in (Landing.SETTLE):
+		-- rebuild again then, so the moment plays without waiting for the slow rebuild.
+		ns.After(ns.Landing.SETTLE + 0.1, Changed)
 	end
 end
 
