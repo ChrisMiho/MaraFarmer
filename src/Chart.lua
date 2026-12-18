@@ -29,6 +29,12 @@ local _, ns = ...
 -- drops its OnUpdate as soon as nothing moves. A reveal snaps them and shows the live
 -- layer when it reaches the last closed point. The full style has no live layer.
 --
+-- When the open run lands (src/Landing.lua) the same ticker plays its moment at the
+-- tip (Chart:Land): a gold ring for over average, a star burst with rays for session
+-- best and richest run, and a tag for every tier. The session's richest run keeps a
+-- gold four-point sparkle (point.best), drawn from lines so it never reads as the
+-- epic STAR icon; on a point with both the epic star moves up above the sparkle.
+--
 -- The full style thins its labels when points crowd: an x-axis label on every k-th
 -- point counted back from the last, so the widest fits, and the gold over ordinary
 -- points only when there is MONEY_ROOM between points (spikes, epics, capped points
@@ -54,6 +60,7 @@ local AXIS_GAP = 6       -- px kept clear between two x-axis labels (full)
 local WHITE = { 1, 1, 1 }
 local COLOUR = { colour = true } -- ns.Gold: coloured g / s / c, as View's money
 local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
+local BEST_ARM = 7       -- px, the session-best sparkle's long arm (mini)
 
 local function Kit()
 	return ns.UI.Kit -- UI.lua loads after this file
@@ -195,6 +202,41 @@ function Chart:Segment(a, b, thickness, c, alpha, sub)
 	line:SetStartPoint("TOPLEFT", a[1], -a[2])
 	line:SetEndPoint("TOPLEFT", b[1], -b[2])
 	return self:Reveal(a[1], line)
+end
+
+-- The session-best sparkle: a long + and a short x, `size` the long arm, turned by
+-- `rot` radians. Each entry is { dx, dy, thickness }: a line through the centre.
+local function Arms(size, rot)
+	local list = {}
+	for k = 0, 1 do
+		local a = rot + k * math.pi / 2
+		list[#list + 1] = { math.cos(a) * size, math.sin(a) * size, 1.5 }
+	end
+	for k = 0, 1 do
+		local a = rot + math.pi / 4 + k * math.pi / 2
+		list[#list + 1] = { math.cos(a) * size * 0.45, math.sin(a) * size * 0.45, 1 }
+	end
+	return list
+end
+
+-- Puts a line from (x - dx, y - dy) to (x + dx, y + dy).
+local function Across(line, x, y, dx, dy, thickness, c, alpha)
+	line:SetThickness(thickness)
+	line:SetColorTexture(c[1], c[2], c[3], alpha)
+	line:SetStartPoint("TOPLEFT", x - dx, -(y - dy))
+	line:SetEndPoint("TOPLEFT", x + dx, -(y + dy))
+end
+
+-- The star that stays on the session's richest run: a soft gold glow and the
+-- sparkle over it, under the point's dot.
+function Chart:Best(x, y, coin)
+	self:Reveal(x, self:Disc(x, y, 11, coin, 0.3, 0))
+	for _, arm in ipairs(Arms(BEST_ARM, 0)) do
+		local line = self:Get("line")
+		line:SetDrawLayer("OVERLAY", 2)
+		Across(line, x, y, arm[1], arm[2], arm[3], coin, 1)
+		self:Reveal(x, line)
+	end
 end
 
 -- The open point's ring breathes on a loop; nothing else pulses, so a pooled ring
@@ -342,8 +384,11 @@ function Chart:Point(p, x, y, theme, n, last, money, axis)
 			self:Label(p.axis or p.label, x, self.height - 6, 9, theme.muted)
 		end
 	else
+		if p.best then
+			self:Best(x, y, coin)
+		end
 		if p.epic then
-			self:Reveal(x, self:Icon(STAR, x, y - 7, 9, epic))
+			self:Reveal(x, self:Icon(STAR, x, y - (p.best and 13 or 7), 9, epic))
 		end
 		if p.over then
 			self:Reveal(x, self:Icon(Kit().ARROW_UP, x, y - 5, 8, marker))
@@ -550,6 +595,8 @@ end
 
 local SPARK_LIFE, TAG_LIFE, GLINT_TIME = 0.6, 1.4, 1 -- seconds (a spark lives up to +0.25)
 local TAG_RISE = 12                                  -- px a gain tag floats up
+local LAND_RING, LAND_BURST, LAND_TAG = 0.6, 0.9, 2.2 -- seconds: tier 1 ring, tier 2-3 burst, tag
+local RAYS, RAY_REACH, RAY_REACH_RICHEST = 8, 18, 26  -- a burst's rays and how far out they fade (px)
 
 -- Sets self.live and the displayed values for `g`. `snap` (a reveal is about to
 -- run) puts them straight on their targets, as does reduce motion.
@@ -568,6 +615,7 @@ function Chart:Track(g, snap)
 		-- Already over the average when first seen (a reload mid-run): green, no glint.
 		self.crossed = g.avg ~= nil and live.value >= g.avg
 		self.glintT = nil
+		self:StopLand()
 	end
 	if snap or not self.tip or Anim.Reduced() then
 		self.tip, self.vel, self.lo, self.hi = live.value, 0, g.lo, g.hi
@@ -632,8 +680,11 @@ function Chart:DrawLive(register)
 			else
 				layer:Disc(b[1], b[2], 5, self.crossed and theme.pos or Light(theme.accent), 1, 3)
 			end
+			if p.best then
+				layer:Best(b[1], b[2], theme.bar.coin)
+			end
 			if p.epic then
-				layer:Icon(STAR, b[1], b[2] - 7, 9, Epic())
+				layer:Icon(STAR, b[1], b[2] - (p.best and 13 or 7), 9, Epic())
 			end
 		else
 			layer:Dashed(a, b, s.line, theme.accent, 0.35)
@@ -752,7 +803,7 @@ function Chart:StepFx(dt)
 	for _, tag in ipairs(self.tags) do
 		if tag.t then
 			tag.t = tag.t + dt
-			local p = tag.t / TAG_LIFE
+			local p = tag.t / (tag.life or TAG_LIFE)
 			if p >= 1 then
 				tag.t = nil
 				tag.fs:Hide()
@@ -763,6 +814,7 @@ function Chart:StepFx(dt)
 			end
 		end
 	end
+	self:StepLand(dt)
 end
 
 function Chart:StopFx()
@@ -780,6 +832,7 @@ function Chart:StopFx()
 		tag.fs:Hide()
 		tag.bg:Hide()
 	end
+	self:StopLand()
 end
 
 -- Gold just gained in the open run: `amount` copper, `text` the tag ("+9g").
@@ -810,12 +863,149 @@ function Chart:Gain(amount, text)
 			Anim.Pulse(self.liveArrow)
 		end
 	end
+	-- A landing tag says more than "+gold": the gain keeps its sparks but not its tag.
+	if not self:Landing() then
+		local tag = self:FreeTag()
+		tag.t, tag.still, tag.life, tag.land = 0, reduced, nil, nil
+		tag.x, tag.y = tip[1] - 8, math.max(tip[2], self.s.T + TAG_RISE)
+		tag.fs:SetFont(Kit().FONT, 9)
+		tag.fs:SetText(text)
+		Kit().Ink(tag.fs, self.theme.text)
+		PlaceTag(self, tag, 0, reduced and 1 or 0)
+		tag.fs:Show()
+		tag.bg:Show()
+	end
+	self:Wake()
+end
+
+--------------------------------------------------------------------------
+-- A run landing
+--------------------------------------------------------------------------
+
+-- Whether a landing tag is still up.
+function Chart:Landing()
+	for _, tag in ipairs(self.tags) do
+		if tag.t and tag.land then
+			return true
+		end
+	end
+	return false
+end
+
+-- The i-th line of the landing burst, made only until the pool is warm.
+function Chart:FxLine(i)
+	local line = self.fx[i]
+	if not line then
+		line = self.frame:CreateLine(nil, "OVERLAY")
+		line:SetDrawLayer("OVERLAY", 6)
+		self.fx[i] = line
+	end
+	line:Show()
+	return line
+end
+
+-- Lays the burst out at (x, y), `p` of the way through; returns the lines used.
+function Chart:DrawLand(tier, p, x, y)
+	local coin, n = self.theme.bar.coin, 0
+	local e = Anim.EaseOut(p)
+	if tier == 1 then
+		-- A gold ring grows from the point and fades.
+		local r, sides, alpha = 3 + 13 * e, 16, 0.9 * (1 - p)
+		for k = 0, sides - 1 do
+			local a1, a2 = k * 2 * math.pi / sides, (k + 1) * 2 * math.pi / sides
+			local cx, cy = x + r * (math.cos(a1) + math.cos(a2)) / 2, y + r * (math.sin(a1) + math.sin(a2)) / 2
+			n = n + 1
+			Across(self:FxLine(n), cx, cy, r * (math.cos(a2) - math.cos(a1)) / 2,
+				r * (math.sin(a2) - math.sin(a1)) / 2, 1.5, coin, alpha)
+		end
+		return n
+	end
+	-- Tier 2 and 3: the star scales in past its size, turns a little into place and
+	-- settles on the sparkle that stays; 8 rays shoot out between its arms and fade.
+	local richest = tier >= 3
+	local peak = richest and 1.9 or 1.35
+	local scale
+	if p < 0.4 then
+		scale = peak * Anim.EaseOut(p / 0.4)
+	else
+		scale = peak - (peak - 1) * Anim.EaseOut((p - 0.4) / 0.6)
+	end
+	local rot = 0.6 * (1 - e)
+	local alpha = p < 0.75 and 1 or (1 - p) / 0.25
+	local light = Light(coin)
+	for _, arm in ipairs(Arms(BEST_ARM * scale, rot)) do
+		n = n + 1
+		Across(self:FxLine(n), x, y, arm[1], arm[2], arm[3] + (richest and 0.5 or 0), coin, alpha)
+	end
+	local reach = richest and RAY_REACH_RICHEST or RAY_REACH
+	local inner, outer = 4 + 6 * e, 8 + (reach - 8) * e
+	local fade = (1 - p) * (1 - p)
+	for k = 0, RAYS - 1 do
+		local a = k * 2 * math.pi / RAYS + math.pi / RAYS
+		local mid, half = (inner + outer) / 2, (outer - inner) / 2
+		n = n + 1
+		Across(self:FxLine(n), x + math.cos(a) * mid, y + math.sin(a) * mid, math.cos(a) * half,
+			math.sin(a) * half, richest and 2 or 1.5, light, fade)
+	end
+	return n
+end
+
+-- Advances the burst by dt at the displayed tip; hides the lines it does not use.
+function Chart:StepLand(dt)
+	local land, used = self.land, 0
+	if land then
+		land.t = land.t + dt
+		local tip = self.xy and self.xy[#self.xy]
+		local p = land.t / (land.tier >= 2 and LAND_BURST or LAND_RING)
+		if p >= 1 or not tip or Anim.Reduced() then
+			self.land = nil
+		else
+			used = self:DrawLand(land.tier, p, tip[1], tip[2])
+		end
+	end
+	for i = used + 1, #self.fx do
+		self.fx[i]:Hide()
+	end
+end
+
+function Chart:StopLand()
+	self.land = nil
+	for _, line in ipairs(self.fx or {}) do
+		line:Hide()
+	end
+end
+
+local LAND_INK = { [0] = "text", [1] = "pos" }
+
+-- The open run landed (src/Landing.lua): `tier` 0 to 3, `text` its tag. Plays at the
+-- displayed tip: tier 1 a ring, tier 2 and 3 a star burst (3 bigger), every tier a
+-- tag on a dark backing for LAND_TAG seconds. With reduce motion only the tag, still;
+-- the star that stays comes from the point (point.best).
+function Chart:Land(tier, text)
+	if not self.live or type(tier) ~= "number" or not self.xy or not self.frame:IsShown() then
+		return
+	end
+	local reduced = Anim.Reduced()
+	local tip = self.xy[#self.xy]
+	self:StopLand()
+	if not reduced and tier >= 1 then
+		self.land = { t = 0, tier = tier }
+	end
+	-- The moment's tag replaces any gain tag still up.
+	for _, tag in ipairs(self.tags) do
+		if tag.t then
+			tag.t = nil
+			tag.fs:Hide()
+			tag.bg:Hide()
+		end
+	end
 	local tag = self:FreeTag()
-	tag.t, tag.still = 0, reduced
+	tag.t, tag.still, tag.life, tag.land = 0, reduced, LAND_TAG, true
 	tag.x, tag.y = tip[1] - 8, math.max(tip[2], self.s.T + TAG_RISE)
-	tag.fs:SetFont(Kit().FONT, 9)
+	tag.fs:SetFont(Kit().FONT, tier >= 2 and 10 or 9)
 	tag.fs:SetText(text)
-	Kit().Ink(tag.fs, self.theme.text)
+	local ink = LAND_INK[tier]
+	Kit().Ink(tag.fs, ink and self.theme[ink] or self.theme.bar.coin)
 	PlaceTag(self, tag, 0, reduced and 1 or 0)
 	tag.fs:Show()
 	tag.bg:Show()
@@ -833,7 +1023,7 @@ function Chart:Busy()
 		and (self.tip ~= live.value or self.vel ~= 0 or self.lo ~= g.lo or self.hi ~= g.hi) then
 		return true
 	end
-	if self.glintT then
+	if self.glintT or self.land then
 		return true
 	end
 	for _, spark in ipairs(self.sparks) do
@@ -1018,6 +1208,6 @@ function Chart.New(parent, style)
 	-- Drives the live tip, the rescale, the glint, sparks and tags; its OnUpdate is
 	-- set only while one of them moves (Wake / Sleep).
 	chart.ticker = CreateFrame("Frame", nil, chart.frame)
-	chart.sparks, chart.tags = {}, {}
+	chart.sparks, chart.tags, chart.fx = {}, {}, {}
 	return chart
 end

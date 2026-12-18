@@ -18,6 +18,7 @@ src\Stats.lua
 src\Career.lua
 src\Lockout.lua
 src\Graph.lua
+src\Landing.lua
 src\Theme.lua
 src\View.lua
 src\Sound.lua

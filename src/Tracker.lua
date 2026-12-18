@@ -561,6 +561,21 @@ local function OnLootOpened()
 		ns.Debug("loot window:", slots, "slot(s),", #corpses, "creature source(s),", unread, "unreadable")
 	end
 	Tracker.Count(corpses, "loot")
+	-- A boss shown as a source is looted (after Count, so its kill and its loot are
+	-- on the same run): once every route boss is, the run lands (src/Landing.lua,
+	-- checked on the panel's rebuild).
+	local looted = false
+	for _, corpse in ipairs(corpses) do
+		local loot = db.open and db.open.bossLoot
+		if db.open and bosses[corpse.npc] and not (loot and loot[corpse.npc]) then
+			Run.BossLooted(db, now, corpse.npc)
+			ns.Debug("boss looted", corpse.npc)
+			looted = true
+		end
+	end
+	if looted then
+		Changed()
+	end
 end
 
 --------------------------------------------------------------------------

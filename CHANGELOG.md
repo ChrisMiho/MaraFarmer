@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Each run gets a moment when its bosses are looted: over average, session best (a star that stays on the graph), or richest run.
 - A card for each boss's loot under the panel: highlighted items, valuable whites, the rest folded into one line, and coin; how long it stays and the row threshold are in Settings.
 - The graph's live run springs up with sparks and a +gold tag on each loot; the graph eases when it rescales.
 - Panel size setting (80-200%); the panel keeps its top-left corner when resized.

@@ -47,7 +47,10 @@ local _, ns = ...
 -- b (bind type or nil), k (gathering kind or nil), s (the run.by bucket it went in) } }
 -- (absent on older runs; partial on a run open across an upgrade),
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths,
--- picks (successful Pick Pocket casts), boxes (boxes opened from the bags).
+-- picks (successful Pick Pocket casts), boxes (boxes opened from the bags),
+-- bossLoot = { [npcID] = true } (route bosses a loot window showed as a source; absent
+-- on older runs: none looted), landed (the tier its landing moment played,
+-- src/Landing.lua; nil until it lands).
 
 local Run = {}
 ns.Run = Run
@@ -622,6 +625,16 @@ function Run.Corpses(db, now, corpses, bosses)
 		Touch(db, now)
 	end
 	return added, bossIDs
+end
+
+-- A loot window showed boss `npc` as a source: the boss is looted (src/Landing.lua).
+function Run.BossLooted(db, _, npc)
+	local run = db.open
+	if not run or not npc then
+		return
+	end
+	run.bossLoot = run.bossLoot or {}
+	run.bossLoot[npc] = true
 end
 
 -- The player picked a pocket (one successful Pick Pocket cast).

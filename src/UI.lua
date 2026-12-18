@@ -1773,16 +1773,49 @@ end
 
 local DING_LATE = 5 -- seconds after nextAt past which a freed slot is not announced
 
+-- The open run's landing moment (src/Landing.lua), or nil. Checked on each rebuild,
+-- so it plays only while the panel shows; run.landed keeps it from playing twice.
+local function CheckLanding(now)
+	local db = ns.db
+	if not db.open then
+		return nil
+	end
+	local moment = ns.Landing.Check(db, now, ns.Data.Route(db, Run.Dungeon(db.open)))
+	if moment then
+		ns.Debug("run", db.open.id, "landed, tier", moment.tier)
+	end
+	return moment
+end
+
+local LANDING_TEXT = {
+	[0] = function(m) return Money(m.value) end,
+	[1] = function(m) return "+" .. Money(m.value - (m.avg or 0)) .. " over avg" end,
+	[2] = function(m) return "Session best " .. Money(m.value) end,
+	[3] = function(m) return "Richest run " .. Money(m.value) end,
+}
+
+-- Plays a landing moment on the graph strip (when it shows).
+local function PlayLanding(moment)
+	if w.chart and w.graph and w.graph:IsShown() then
+		w.chart:Land(moment.tier, LANDING_TEXT[moment.tier](moment))
+	end
+end
+
 -- Builds the panel's model and the graph's (the slow part: the stats run each time)
 -- and draws them.
 local function Rebuild(now)
 	-- Whichever rebuild first sees the capped wait over says so, once per nextAt;
 	-- more than a few seconds late (the panel was hidden) it stays quiet.
 	local prev = model and model.lockout and model.lockout.nextAt
+	-- Before the graph's model, which stars the landed run (point.best).
+	local landing = CheckLanding(now)
 	-- With no run open, the cap shown is the logged-in character's.
 	model = View.Panel(ns.db, now, ns.Call(UnitName, "player"))
 	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
 	Draw(model, now)
+	if landing then
+		PlayLanding(landing)
+	end
 	if prev and now >= prev and last.freed ~= prev then
 		last.freed = prev
 		if now - prev >= DING_LATE then

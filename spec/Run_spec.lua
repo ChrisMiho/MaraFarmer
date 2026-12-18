@@ -396,6 +396,26 @@ describe("Run", function()
 		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
 		assert.has_no.errors(function() Run.Destroyed(db, T + 2, 1, 7, 7) end)
 	end)
+
+	it("marks a route boss looted on the open run only", function()
+		assert.has_no.errors(function()
+			Run.BossLooted(db, T, GIZLOCK)
+		end)
+		assert.is_nil(db.open)
+		Run.Enter(db, T, "Me", false)
+		Run.BossLooted(db, T + 10, GIZLOCK)
+		assert.is_true(db.open.bossLoot[GIZLOCK])
+		assert.is_nil(db.open.bossLoot[ROTGRIP])
+	end)
+
+	it("reads a run saved without bossLoot as not looted", function()
+		clear(T)
+		db.open.bossLoot = nil
+		db.open.inside = true
+		assert.is_false(ns.Landing.Ready(db.open, route))
+		db.open.inside = false
+		assert.is_true(ns.Landing.Ready(db.open, route))
+	end)
 end)
 
 describe("Run.Worth", function()

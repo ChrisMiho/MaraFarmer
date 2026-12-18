@@ -497,6 +497,28 @@ local function GraphTip(g, point, now)
 	return { title = title, pairs = pairs_, drops = GraphDrops(point) }
 end
 
+-- Sets best on the panel point of the session's richest run (closed, or open and
+-- landed), when the session has two such runs or more and that run is in view.
+local function SessionBest(db, points, sessionID)
+	local best, n = nil, 0
+	for _, run in ipairs(Stats.Runs(db, Scope(sessionID))) do
+		if run ~= db.open or run.landed ~= nil then
+			n = n + 1
+			if not best or Run.Market(run) > Run.Market(best) then
+				best = run
+			end
+		end
+	end
+	if n < 2 then
+		return
+	end
+	for _, point in ipairs(points) do
+		if point.runs[1] == best then
+			point.best = true
+		end
+	end
+end
+
 -- The gold-per-run graph: the Graph model with text added. Graph fields (unit, avg,
 -- lo, hi, capped, best, points[].value / spike / epic / over / open) are kept for
 -- drawing. Adds title, bestText, avgText (nil without an average), switchable (panel:
@@ -505,6 +527,9 @@ end
 -- ignores sessionID for the default session; `all` makes the panel show every run.
 -- The panel only: live = { value (Run.Market so far), started (any loot or coin yet),
 -- runID } when the last point is the open run, for the strip's animated tip.
+-- Also the panel only: point.best on the session's richest run, from the session's
+-- second run on (the star that stays). The open run counts once it has landed, so
+-- the star moves with its moment, not before.
 function View.Graph(db, now, sessionID, panel, all)
 	if panel then
 		sessionID = View.DefaultSession(db)
@@ -529,6 +554,7 @@ function View.Graph(db, now, sessionID, panel, all)
 				runID = run.id,
 			}
 		end
+		SessionBest(db, g.points, sessionID)
 	end
 	for _, point in ipairs(g.points) do
 		point.label = GraphLabel(g.unit, point)
