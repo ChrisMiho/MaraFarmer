@@ -25,7 +25,7 @@ local _, ns = ...
 -- for the Overview tab and the panel; Loot and Records are as named.
 -- View.Thresholds serves the settings window's typed sound amounts.
 
-local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
+local Run, Stats, Data, Lockout = ns.Run, ns.Stats, ns.Data, ns.Lockout
 
 local View = {}
 ns.View = View
@@ -135,10 +135,16 @@ end
 function View.SessionInfo(db, now)
 	local list = {}
 	for _, session in ipairs(Stats.Sessions(db, now)) do
+		local rate = ""
+		if session.stats.runs >= 2 then
+			local pace = Lockout.Pace(db, session.id, now)
+			rate = (pace.perHour and (", " .. string.format("%.1f", pace.perHour) .. "/hr") or "")
+				.. (pace.capped and ", capped" or "")
+		end
 		list[#list + 1] = {
 			id = session.id,
 			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(session.stats.runs, "run")
-				.. (session.live and " (now)" or ""),
+				.. rate .. (session.live and " (now)" or ""),
 		}
 	end
 	list[#list + 1] = { id = "all", label = "All time" }
@@ -185,9 +191,57 @@ local function Bar(run)
 	return bar
 end
 
+-- The instance cap for the panel: used / capped / nextAt, five pips (the oldest
+-- used slot drains, so it carries how full it still is) and the tooltip text.
+local function PanelLockout(db, now, char)
+	local state = Lockout.State(db, now, char)
+	local pips = {}
+	for i = 1, Lockout.LIMIT do
+		if i > state.used then
+			pips[i] = { state = "free", fill = 0 }
+		elseif i == 1 then
+			pips[i] = { state = "drain", fill = (state.slots[1].freesAt - now) / Lockout.WINDOW }
+		else
+			pips[i] = { state = "used", fill = 1 }
+		end
+	end
+	local lines = {}
+	for i, slot in ipairs(state.slots) do
+		lines[i] = {
+			left = Date("%H:%M:%S", slot.at) .. " " .. slot.name,
+			right = "frees " .. Date("%H:%M:%S", slot.freesAt),
+		}
+	end
+	local foot
+	if state.capped then
+		foot = "Next run allowed at " .. Date("%H:%M:%S", state.nextAt)
+	elseif db.open then
+		foot = "This run " .. ns.Duration(now - db.open.startAt) .. " of " .. ns.Duration(Lockout.RHYTHM)
+	end
+	return {
+		used = state.used, capped = state.capped, nextAt = state.nextAt, pips = pips,
+		tip = {
+			title = "Instances this hour: " .. state.used .. " of " .. Lockout.LIMIT,
+			lines = lines, foot = foot,
+		},
+	}
+end
+
+-- The character the panel speaks for: the open run's, else the latest run's.
+local function PanelChar(db)
+	if db.open then
+		return db.open.char
+	end
+	local runs = Stats.Runs(db)
+	return runs[#runs] and runs[#runs].char
+end
+
 -- The glance panel. { empty = true } with no runs; outside a run only perHour
--- (and perHourValue, copper, for counting it up) and delta. split.best marks a
--- best time shown before any kill. runValue is runGold in copper.
+-- (and perHourValue, copper, for counting it up), delta and lockout. split.best
+-- marks a best time shown before any kill. runValue is runGold in copper.
+-- lockout is the instance cap (PanelLockout); rhythm is how far the open run is
+-- through one 12-minute slot (not clamped); countdown is true while capped with
+-- no run in progress, when the panel shows the wait in place of the timer.
 function View.Panel(db, now)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
@@ -199,10 +253,16 @@ function View.Panel(db, now)
 		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
 		delta = Delta(s, all),
 	}
+	local char = PanelChar(db)
+	if char then
+		p.lockout = PanelLockout(db, now, char)
+	end
 	local run = db.open
+	p.countdown = p.lockout and p.lockout.capped and (not run or not run.inside or run.clearAt ~= nil) or nil
 	if not run then
 		return p
 	end
+	p.rhythm = (now - run.startAt) / Lockout.RHYTHM
 	local number = 0
 	for i, mine in ipairs(Stats.Runs(db, run.session)) do
 		if mine == run then
@@ -346,6 +406,15 @@ function View.Overview(db, now, sessionID, known)
 		topItems = TopItems(s, 3),
 	}
 	v.sources, v.total = SourceRows(s, known)
+	if s.runs >= 2 then
+		local pace = Lockout.Pace(db, Scope(sessionID), now)
+		v.pace = {
+			perHour = pace.perHour and string.format("%.1f", pace.perHour) or "-",
+			avgCycle = ns.Duration(pace.avgCycle and math.floor(pace.avgCycle)),
+			capped = pace.capped and (pace.blocks .. "x") or nil,
+			waited = pace.waited > 0 and ns.Duration(pace.waited) or nil,
+		}
+	end
 	return v
 end
 
@@ -513,6 +582,7 @@ function View.Runs(db, now, sessionID)
 	for i, id in ipairs(route) do
 		v.columns[i] = Short(id)
 	end
+	local pace = Lockout.Pace(db, Scope(sessionID), now)
 	local fastest = FastestClear(runs)
 	local stamp = sessionID == "all" and "%b %d %H:%M" or "%H:%M"
 	for i, run in ipairs(runs) do
@@ -526,6 +596,8 @@ function View.Runs(db, now, sessionID)
 			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
 			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
 			best = run == fastest, open = run == db.open,
+			cycle = ns.Duration(pace.cycles[run.id]),
+			waited = pace.waits[run.id] and ("\226\167\151 waited " .. ns.Duration(pace.waits[run.id])) or nil,
 		}
 	end
 	return v
@@ -544,7 +616,8 @@ function View.Records(db, now)
 		rows = {
 			{
 				key = "bestSession", label = "Best session", value = b and PerHour(b.perHour) or "-",
-				sub = b and ((b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed))
+				sub = b and ((b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed)
+						.. ", " .. string.format("%.1f", Lockout.Pace(db, b.id, now).perHour or 0) .. " runs/hr")
 					or "Needs 30 minutes and 3 runs",
 			},
 			{
