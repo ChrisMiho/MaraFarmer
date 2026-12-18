@@ -19,6 +19,7 @@ ns.defaults = {
 		toasts = true, tab = "overview", settingsTab = "look",
 		graph = true, graphAll = false, -- the panel graph: unfolded, and the last 12 runs
 		trash = false, -- the panel's trash can (destroy next grey); off until turned on in settings
+		-- winW / winH: the window's size, left nil until the player resizes it (src/Window.lua)
 	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)

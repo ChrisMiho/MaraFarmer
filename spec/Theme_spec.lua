@@ -38,8 +38,21 @@ describe("Theme", function()
 	it("takes its values from the spec, other in the muted colour", function()
 		local t = Theme.Get("horde")
 		assert.same({ Theme.Hex("B3261E") }, t.accent)
-		assert.same({ Theme.Hex("A8A29A") }, t.bar.mine)
+		assert.same({ Theme.Hex("E0E4EA") }, t.bar.mine)
 		assert.same(t.muted, t.bar.other)
 		assert.same({ Theme.Hex("FFD100") }, t.money.gold)
+	end)
+it("keeps every source colour apart from the others, so the legend can be read", function()
+		for _, key in ipairs(Theme.ORDER) do
+			local bar = Theme.Get(key).bar
+			for i, a in ipairs(ns.Stats.BUCKETS) do
+				for j = i + 1, #ns.Stats.BUCKETS do
+					local b = ns.Stats.BUCKETS[j]
+					local p, q = bar[a], bar[b]
+					local d = math.sqrt((p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2)
+					assert.is_true(d >= 0.25, key .. ": " .. a .. " and " .. b .. " are too alike")
+				end
+			end
+		end
 	end)
 end)
