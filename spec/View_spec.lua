@@ -305,4 +305,35 @@ describe("View", function()
 		assert.is_nil(line:find("|c", 1, true))
 		assert.truthy(line:find("best clear 4:00", 1, true))
 	end)
+
+	it("offers the threshold presets with the saved value picked", function()
+		local list = View.Choices({ 100, 1000, 5000, 10000 }, 1000)
+		assert.equal(4, #list)
+		local labels, on = {}, {}
+		for i, choice in ipairs(list) do
+			labels[i] = choice.label
+			if choice.on then
+				on[#on + 1] = i
+			end
+		end
+		assert.same({ "1s", "10s", "50s", "1g" }, labels)
+		assert.same({ 2 }, on)
+	end)
+
+	it("adds a saved threshold that is not a preset, picked", function()
+		local list = View.Choices({ 100, 1000, 5000, 10000 }, 500)
+		assert.equal(5, #list)
+		assert.same({ value = 500, label = "5s", on = true }, list[5])
+		for i = 1, 4 do
+			assert.is_false(list[i].on)
+		end
+	end)
+
+	it("picks no threshold when none is saved", function()
+		local list = View.Choices({ 100, 1000, 5000, 10000 }, nil)
+		assert.equal(4, #list)
+		for _, choice in ipairs(list) do
+			assert.is_false(choice.on)
+		end
+	end)
 end)
