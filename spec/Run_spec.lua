@@ -239,6 +239,27 @@ describe("Run", function()
 		assert.equal(db.open.itemValue, by.boss.items + by.mob.items + by.skin.items + by.other.items)
 	end)
 
+	it("takes a real boss coin split from Source and keeps the buckets adding up", function()
+		local Source = LoadAddonFile("src/Source.lua", ns).Source
+		local pool = Source.New()
+		Source.Add(pool, T, { { sources = {
+			{ guid = "a", npc = ROTGRIP, quantity = 300 },
+			{ guid = "b", npc = GIZLOCK, quantity = 100 },
+			{ guid = "c", npc = 13323, quantity = 100 },
+		} } }, { [ROTGRIP] = true, [GIZLOCK] = true })
+		Run.Enter(db, T, "Me", false)
+		local split = Source.ClaimCoin(pool, T + 1, 501)
+		Run.Money(db, T + 1, 501, false, split)
+		local run = db.open
+		assert.equal(501, run.coin)
+		local sum = 0
+		for _, bucket in pairs(Stats.RunBuckets(run)) do
+			sum = sum + bucket.vendor
+		end
+		assert.equal(Run.Gold(run), sum)
+		assert.equal(run.coin, run.by.boss.coin + run.by.mob.coin)
+	end)
+
 	it("ignores loot picked up outside the instance", function()
 		Run.Enter(db, T, "Me", false)
 		Run.Leave(db, T + 10)

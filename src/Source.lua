@@ -170,7 +170,9 @@ end
 
 -- Splits `amount` copper just looted between the kinds, in the proportions the
 -- loot windows showed. Returns a table keyed by every kind, adding up to `amount`
--- (all of it "other" when no window showed money).
+-- (all of it "other" when no window showed money). A second value shares
+-- split.boss out by boss: { [npc] = copper } adding up exactly to split.boss, or
+-- nil when no boss showed money. The split itself stays flat (Run.Money walks it).
 function Source.ClaimCoin(pool, now, amount)
 	Expire(pool, now)
 	local coin = pool.coin
@@ -189,21 +191,21 @@ function Source.ClaimCoin(pool, now, amount)
 		end
 	end
 	split.other = left
-	-- split.boss shared out by boss, in the proportions shown; the last boss
-	-- takes the rounding so the parts add up exactly.
+	-- The last boss takes the rounding so the parts add up exactly.
+	local bosses
 	if split.boss > 0 and coin.byBoss then
 		local npcs = SortedBosses(coin.byBoss)
 		local shown = coin.boss
 		if #npcs > 0 and shown > 0 then
-			local bosses, rest = {}, split.boss
+			local rest = split.boss
+			bosses = {}
 			for i, npc in ipairs(npcs) do
 				local part = (i == #npcs) and rest or math.min(rest, math.floor(split.boss * coin.byBoss[npc] / shown + 0.5))
 				bosses[npc] = part
 				rest = rest - part
 			end
-			split.bosses = bosses
 		end
 	end
 	pool.coin = Zero()
-	return split
+	return split, bosses
 end
