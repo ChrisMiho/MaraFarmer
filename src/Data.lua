@@ -38,6 +38,46 @@ local Data = {
 }
 ns.Data = Data
 
+-- The dungeons the settings' Route tab offers, in list order. Only dungeons the
+-- tracker supports belong here; today that is Maraudon alone. Each names its
+-- instance id, its bosses and the order a full clear meets them.
+Data.dungeons = {
+	{ key = "maraudon", name = "Maraudon", instanceID = Data.instanceID, bosses = Data.bosses, order = Data.order },
+}
+
+-- The gathering professions, in display order. `spell` is the cast the client
+-- reports (any rank has the same name), `unit` what one cast yields a count of.
+-- Everything that tracks gathering loops over this list, so a new profession is
+-- one more row here.
+Data.gathering = {
+	{ key = "skin", spell = 8613, label = "Skinning", unit = "skin" },
+	{ key = "herb", spell = 2366, label = "Herbalism", unit = "herb" },
+	{ key = "mine", spell = 2575, label = "Mining", unit = "node" },
+}
+
+-- Names for the Maraudon trash a corpse can be looted from, by npc id, for the
+-- Sources tab. Only ids known for certain; any other id shows as "Mob #<id>".
+-- The client hides names in the instance, so these cannot be read from the game.
+Data.mobs = {
+	[11783] = "Theradrim Shardling",
+	[11784] = "Theradrim Guardian",
+	[12206] = "Primordial Behemoth",
+	[12207] = "Thessala Hydra",
+	[13141] = "Deeprot Stomper",
+	[13142] = "Deeprot Tangler",
+	[13323] = "Subterranean Diemetradon",
+}
+
+-- The gathering entry for a key ("skin", "herb", "mine"), or nil.
+function Data.Gathering(key)
+	for _, entry in ipairs(Data.gathering) do
+		if entry.key == key then
+			return entry
+		end
+	end
+	return nil
+end
+
 -- The boss key for an encounter id and/or boss name, or nil.
 function Data.Boss(encounterID, name)
 	local npc = Data.encounters[encounterID]

@@ -4,8 +4,8 @@ A World of Warcraft: Forever addon that answers one question: is my Maraudon gol
 actually worth the time?
 
 Walk into Maraudon and it starts a run. It records how long the run took, when each boss
-died, what you looted and what that is worth at a vendor, and works out your gold per
-hour across the whole session, vendor trips and resets included.
+died, what you looted and what that is worth (the better of vendor and auction), and
+works out your gold per hour across the whole session, vendor trips and resets included.
 
 **Status: proof of concept.** It has not been through enough real runs to trust every
 number yet.
@@ -16,12 +16,11 @@ number yet.
 |---|---|
 | Run time | From walking in to your last route boss dying. Herbing and the trip out afterwards count towards the session, not the run |
 | Boss splits | When each boss died in the run, and how long the fight lasted |
-| Gold | Looted coin plus the vendor price of every item you looted; real vendor sales are kept alongside |
+| Gold | Looted coin plus each looted item at the better of its vendor and auction price (after the 5% cut; soulbound and quest items at vendor). The vendor-only figure is in the tooltips; real vendor sales are kept alongside |
 | Gold per hour | Over the whole session, and counting only time inside the instance |
 | Extra mobs | Non-boss corpses you looted (the hydras that came along with Rotgrip) |
-| Breakdown | Bosses, Mobs, your professions and raw gold: vendor and auction value, share, average per run and per hour |
-| Auction value | With Auctionator installed, drops you can sell are also valued at their auction price |
-| Skins and herbs | How many you gathered, by name |
+| Breakdown | Bosses, Mobs, your professions (Skinning, Herbalism, Mining) and raw gold: share, average per run and per hour. Each item counts at the better of vendor and auction (after the 5% cut); soulbound items at vendor |
+| Gathering | How many skins, herbs and ores you gathered, by name |
 | Also | Pulls, time in combat, deaths, and every blue-or-better or valuable drop |
 
 ## Commands
@@ -29,30 +28,35 @@ number yet.
 | Command | |
 |---|---|
 | `/mf` | Show or hide the tracker panel (drag it to move it) |
-| `/mf mini`, `/mf full` | The small view, or the full breakdown (the panel's More / Less button) |
-| `/mf history` | Earlier sessions; click one for its runs (also the panel's History button) |
-| `/mf new` | End this session; the next run starts a fresh one (the New session button) |
+| `/mf full`, `/mf history` | Open the window: four tabs for a session or all time (also the panel's window button) |
+| `/mf reset` | Reset the instance, from outside Maraudon (also the panel's reset button) |
+| `/mf new` | End this session; the next run starts a fresh one (the window's Start new session button) |
 | `/mf stats`, `/mf session` | All-time numbers, or this session's |
 | `/mf runs [n]` | The last n runs |
 | `/mf bosses`, `/mf mobs`, `/mf loot` | The breakdowns |
 | `/mf route [boss]` | List, or add / remove, the bosses that make a full clear |
-| `/mf config` | Settings: sounds, drop values, which bosses make a clear (the panel's cog) |
-| `/mf junk` | Destroy the grey items you looted in Maraudon |
+| `/mf config` | Settings: theme and the panel, sounds and their amounts, prices and grey items, which bosses make a clear (the panel's cog) |
+| `/mf junk` | Destroy the next grey item you looted in Maraudon |
 | `/mf sound`, `/mf sound test` | Turn sounds on or off; hear each one |
 | `/mf end` | Close the current run now |
 | `/mf pos` | Put the panel back where it started |
 | `/mf debug` | Print each tracked event as it happens |
 | `/mf wipe confirm` | Delete all saved runs |
 
+With click-through on, the panel ignores the mouse except its cog, which still opens settings; `/mf config` opens them too.
+
 ## Good to know
 
 - The client hides the combat log and creature identities from addons, so a mob is
   counted when you loot it, not when it dies. A mob you never loot is not counted.
-- Gold is counted at vendor prices. Auction prices come from Auctionator's last scan
-  and are shown as a separate figure: nothing is sold until it sells.
-- Destroying greys is off until you turn it on in the settings. It only touches grey
-  items the addon saw you loot in Maraudon, and never a stack Auctionator prices at
-  1g or more. Destroyed items cannot be restored.
+- The gold shown counts each item at the better of its vendor price and its auction
+  price after the 5% cut; soulbound and quest items count at vendor. Auction prices
+  come from Auctionator's last scan, so a figure they raised is marked "est": nothing
+  is sold until it sells. Tooltips give the vendor-only figure.
+- Greys are only destroyed when you click (Destroy next grey in the settings, or
+  `/mf junk`), one per click: the game allows no more. It only touches grey items the
+  addon saw you loot in Maraudon, and never a stack Auctionator prices at your limit
+  (1g unless you change it) or more. Destroyed items cannot be restored.
 - A new run starts when you walk back in alive after killing a boss. Walking in as a
   ghost continues the run you died in.
 

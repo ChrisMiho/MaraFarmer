@@ -1,5 +1,5 @@
 describe("Run", function()
-	local ns, Run, db
+	local ns, Run, Stats, db
 	local GIZLOCK, ROTGRIP, PRINCESS = 13601, 13596, 12201
 	local route = { [GIZLOCK] = true, [ROTGRIP] = true, [PRINCESS] = true }
 	local T = 1000000
@@ -7,6 +7,7 @@ describe("Run", function()
 	before_each(function()
 		ns = LoadModel()
 		Run = ns.Run
+		Stats = ns.Stats
 		db = { runs = {} }
 	end)
 
@@ -166,9 +167,9 @@ describe("Run", function()
 		Run.Loot(db, T + 2, { id = 31, name = "Dud Recipe", quality = 2, count = 1, value = 4000, ah = 500 })
 		local run = db.open
 		assert.equal(7000, run.itemValue)
-		assert.equal(94000, run.marketValue)
+		assert.equal(89500, run.marketValue)
 		assert.equal(7000, Run.Gold(run))
-		assert.equal(94000, Run.Market(run))
+		assert.equal(89500, Run.Market(run))
 		-- A green worth real money is listed like a blue.
 		assert.equal(1, #run.items)
 		assert.equal(90000, run.items[1].ah)
@@ -182,12 +183,25 @@ describe("Run", function()
 		assert.same({ herb = { Blindweed = 3 }, skin = { ["Thick Leather"] = 3 } }, db.open.gather)
 	end)
 
+	it("files mined ore under mine and counts the node", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Gathered(db, T + 5, "mine")
+		Run.Loot(db, T + 6, { id = 2772, name = "Iron Ore", count = 2, value = 150, kind = "mine" })
+		local run = db.open
+		assert.equal(1, run.casts.mine)
+		assert.equal(2, run.gather.mine["Iron Ore"])
+		assert.equal(300, run.by.mine.items)
+		local b = Stats.RunBuckets(run)
+		assert.equal(300, b.mine.vendor)
+		assert.equal(1, b.mine.count)
+	end)
+
 	it("counts corpses skinned and herbs picked", function()
 		Run.Enter(db, T, "Me", false)
 		Run.Gathered(db, T + 1, "skin")
 		Run.Gathered(db, T + 2, "skin")
 		Run.Gathered(db, T + 3, "herb")
-		assert.same({ skin = 2, herb = 1 }, db.open.casts)
+		assert.same({ skin = 2, herb = 1, mine = 0 }, db.open.casts)
 		Run.Leave(db, T + 10)
 		assert.is_nil(Run.Gathered(db, T + 11, "herb"))
 		assert.equal(1, db.open.casts.herb)
@@ -292,5 +306,88 @@ describe("Run", function()
 		Run.Leave(db, T + 500)
 		Run.Enter(db, T + 500 + Run.SESSION_GAP + 1, "Me", false)
 		assert.equal(2, db.session.id)
+	end)
+
+	it("keeps a count of every item, and the counts add up to the run", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 100, ah = 1000,
+			kind = "skin" })
+		Run.Loot(db, T + 2, { id = 4304, name = "Thick Leather", quality = 1, count = 2, value = 100, ah = 1000,
+			kind = "skin" })
+		Run.Loot(db, T + 3, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
+		local run, vendor, worth = db.open, 0, 0
+		assert.same({ name = "Thick Leather", q = 1, n = 5, v = 100, w = 950, wt = 4750, k = "skin" }, run.loot[4304])
+		for _, e in pairs(run.loot) do vendor, worth = vendor + e.n * e.v, worth + e.wt end
+		assert.equal(run.itemValue, vendor)
+		assert.equal(run.marketValue, worth)
+	end)
+	it("keeps worth totals exact when an item's price changes between pickups", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 100, ah = 1000 })
+		Run.Loot(db, T + 2, { id = 4304, name = "Thick Leather", quality = 1, count = 2, value = 100, ah = 2000 })
+		local e = db.open.loot[4304]
+		assert.equal(1900, e.w)
+		assert.equal(3 * 950 + 2 * 1900, e.wt)
+		assert.equal(db.open.marketValue, e.wt)
+		Run.Destroyed(db, T + 3, 1, 100, 1900, 4304)
+		assert.equal(db.open.marketValue, e.wt)
+	end)
+	it("records bind type, and a bound item is worth its vendor price", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 5, name = "Bound", quality = 3, count = 1, value = 100, ah = 5000, bind = 1 })
+		assert.equal(1, db.open.loot[5].b)
+		assert.equal(100, db.open.loot[5].w)
+	end)
+	it("takes destroyed junk off the item counts", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 3, value = 7, source = "mob" })
+		Run.Destroyed(db, T + 2, 2, 7, 7, 9)
+		assert.equal(1, db.open.loot[9].n)
+		assert.equal(7, db.open.itemValue)
+	end)
+	local function worthSum(run)
+		local sum = 0
+		for _, e in pairs(run.loot) do sum = sum + e.wt end
+		return sum
+	end
+	it("keeps worth totals exact when junk worth more than vendor is destroyed", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 3, value = 7, ah = 100, source = "mob" })
+		Run.Loot(db, T + 1, { id = 20, name = "Sword", quality = 3, count = 1, value = 10000, source = "boss" })
+		Run.Destroyed(db, T + 2, 2, 7, 95, 9)
+		assert.equal(95, db.open.loot[9].wt)
+		assert.equal(db.open.marketValue, worthSum(db.open))
+	end)
+	it("takes all of an item's worth off when the last of it is destroyed", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, ah = 2000, source = "mob" })
+		Run.Loot(db, T + 2, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, ah = 1000, source = "mob" })
+		Run.Loot(db, T + 2, { id = 20, name = "Sword", quality = 3, count = 1, value = 10000, source = "boss" })
+		Run.Destroyed(db, T + 3, 2, 7, 950, 9)
+		assert.is_nil(db.open.loot[9])
+		assert.equal(10000, db.open.marketValue)
+		assert.equal(db.open.marketValue, worthSum(db.open))
+		assert.equal(0, db.open.by.mob.market)
+	end)
+	it("destroys without an item id, as older callers do", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 9, name = "Junk", quality = 0, count = 1, value = 7, source = "mob" })
+		assert.has_no.errors(function() Run.Destroyed(db, T + 2, 1, 7, 7) end)
+	end)
+end)
+
+describe("Run.Worth", function()
+	local Run = LoadModel().Run
+	it("takes the 5% auction cut before comparing", function()
+		assert.equal(950, Run.Worth({ value = 100, ah = 1000 }))
+		assert.equal(100, Run.Worth({ value = 100, ah = 105 }))   -- 99 after the cut
+	end)
+	it("is the vendor price with no auction price", function()
+		assert.equal(100, Run.Worth({ value = 100 }))
+		assert.equal(0, Run.Worth({}))
+	end)
+	it("ignores an auction price on a soulbound or quest item", function()
+		assert.equal(100, Run.Worth({ value = 100, ah = 5000, bind = 1 }))
+		assert.equal(0, Run.Worth({ value = 0, ah = 5000, bind = 4 }))
 	end)
 end)

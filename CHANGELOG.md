@@ -8,33 +8,65 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.
-- On-screen tracker panel (`/mf`) with the current run and the session's gold per hour.
+- A glance panel in four lines (`/mf`): the run's number and timer (with a tick once
+  cleared), your gold per hour this session against your average, the run's gold and
+  your last boss split against your best, and a bar of where the run's gold came from
+  (hover it for each source and the vendor-only total). Icon buttons reset the
+  instance, open the window and open settings. It takes your faction's colours, counts
+  gold up as it lands, floats a "+12g" chip in the source's colour, flashes a new split
+  green or red, and pops up good drops under the panel.
+- A window in your theme's colours (`/mf full`, `/mf history` or the panel's window
+  button). Pick a session, or all time, at the top; four tabs show it: Overview (gold
+  per hour against your average, the session's gold, and a labelled bar per source with
+  its share, gold and gold per hour; click a source for its bosses, mobs or materials;
+  then the top three items), Loot (the most valuable items and how each was priced, the
+  quality of everything looted, and cash in hand), Runs (kill times for this run against
+  your fastest clear, gold per run, and each run's splits, gold and deaths) and Records
+  (your all-time bests). Share to chat puts a summary in the chat box for you to send;
+  Start new session ends this one, and its chat line gives the session's gold and gold
+  per hour at the same best-of figures. Escape closes it.
+- The window opens on where your gold came from; kill times and gold per run moved to
+  Runs.
+- Each item is shown at one figure: the better of its vendor price and its auction price
+  (Auctionator) after the 5% auction house cut. Soulbound and quest items always count at
+  their vendor price, and tooltips show the vendor price alone. Drops that beat the
+  vendor get the coin and cha-ching sounds too.
+- Gold is broken down into Bosses, Mobs, your professions (Skinning, Herbalism, Mining)
+  and raw gold picked up, each with its share of the run and what it adds per run and per
+  hour. Only professions you use are listed. Gathered materials are tallied by name.
+- Themes: Auto follows your faction, or pick Maraudon Crystal, Horde or Alliance. Settings
+  also hold animations, lock the panel, click-through and drop cards.
 - Reports in chat: `/mf stats`, `/mf session`, `/mf runs`, `/mf bosses`, `/mf mobs`,
-  `/mf loot`.
+  `/mf loot`. `/mf reset` resets the instance, like the panel's reset button.
 - `/mf route` sets which bosses make a full clear (Gizlock, Rotgrip and Princess
   Theradras by default).
 - A run's timer stops when the last boss on your route dies. What you do afterwards
   (herbing, looting, vendoring, the bank alt) counts towards the session and your gold
   per hour, not the run time.
 - Each boss's fight is timed on its own, so pulling Rotgrip into Gizlock times both.
-- Panel buttons: History (every session, click one for its runs), New session, and
-  Reset instance.
 - Sounds: a soft ping when party lead lands on you outside the instance (time to
-  reset), a coin dropping for a drop worth 1s or more, a cash-register cha-ching for
-  2g or more, and a choir for an epic. `/mf sound` turns them off, `/mf sound test`
+  reset), and for boss loot only: a coin dropping for a drop worth 1s or more, a
+  cash-register cha-ching for 2g or more, and a choir for an epic. Mob loot, chests
+  and gathered materials stay silent. Drops from one loot window play one sound,
+  the best of them. `/mf sound` turns them off, `/mf sound test`
   plays them.
-- With Auctionator installed, a drop you can sell is valued at its auction price when
-  that beats the vendor, so a valuable green or recipe gets the cha-ching too. Vendor
-  gold and auction-price gold are shown side by side.
-- Skins and herbs are tallied by name, per run and in `/mf loot`.
-- Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
-  greys now button (`/mf junk`). Off by default; only greys looted there are touched.
-- Settings window (the cog on the panel, or `/mf config`): sounds and their gold
-  cut-offs, which bosses make a full clear, and the panel options.
-- Gold is broken down into Bosses, Mobs, your professions (Skinning, Herbs) and raw
-  gold picked up. Each shows its vendor and auction value, its share of the run, and
-  for the session its average per run and what it adds to your gold per hour. On the
-  panel and in `/mf stats`. Only professions you use are listed.
-- The panel has a small view (run number, run time and gold, session runs, time and
-  gold) and a detailed one. The More / Less button on the panel switches between them
-  (`/mf mini`, `/mf full`). It starts small.
+- Destroy the grey items you loot in Maraudon, one per click, with Destroy next grey in
+  Settings, Loot (or `/mf junk`). Only greys looted there are touched, and never one
+  worth more at auction than the limit you set. A destroyed grey comes off your gold at
+  the value it was counted at.
+- Settings window (the cog on the panel, or `/mf config`) in four small tabs: Look
+  (theme, lock, click-through, animations and drop cards, with the rarer panel options
+  under More), Sounds (on or off, and each boss loot sound with what triggers it),
+  Loot (auction prices and grey items) and Route (which bosses make a full clear, with
+  tracking notes under Troubleshooting). It opens on the tab you last used, follows the
+  theme, and changes save at once.
+- The theme is picked from a list, each with its colour strip, so more themes fit.
+- The coin and cha-ching amounts are typed in gold and silver, so any amount works; each
+  sound has a button to hear it, even with sounds off. Cha-ching is never set below Coin.
+- Loot shows a bag check: how many greys can be destroyed, how many your limit keeps
+  (and the first of them with its auction worth). The limit is typed in whole gold.
+- Route picks the dungeon from a list (Maraudon for now), shows the bosses in kill order
+  with the last one on your route in gold and one line saying which boss clears the run,
+  and has quick picks: full clear, last boss only, none.
+- Removed: destroying greys automatically as you loot (the game only allows it on a
+  click), and the crest shimmer.

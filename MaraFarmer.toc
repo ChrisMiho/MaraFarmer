@@ -14,10 +14,13 @@ src\Data.lua
 src\Run.lua
 src\Source.lua
 src\Stats.lua
+src\Theme.lua
+src\View.lua
 src\Sound.lua
 src\Tracker.lua
 src\Junk.lua
+src\Anim.lua
 src\UI.lua
-src\History.lua
+src\Window.lua
 src\Settings.lua
 src\Init.lua

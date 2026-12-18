@@ -40,6 +40,13 @@ What they want now:
 6. **Every gathering profession counts, not only skinning and herbalism.** Maraudon
    has mining nodes too. Mining is added as its own source in this round (see
    "Gathering sources").
+7. **Reset instance stays one click away.** The panel keeps a small row of icon
+   buttons: Reset instance, open the window, Settings. `/mf reset` does the same. The
+   window's session button is labelled "Start new session" so it can't be mistaken
+   for an instance reset.
+8. **A session dropdown in the window header drives every tab.** It opens on the
+   current session, or the latest one if none is live, and lists earlier sessions
+   and "All time". Records are always all-time.
 
 ## Calls Claude made (the user can still overrule these)
 
@@ -189,8 +196,8 @@ Run 36g 60s est       Gizlock 8:21 −0:12
  legend
 ```
 
-- **Line 1**: the crest, the run number, the run timer (`Run.Time`) and a button
-  that opens the window. Once the last route boss dies, the timer turns green and
+- **Line 1**: the crest, the run number, the run timer (`Run.Time`) and three small
+  icon buttons with tooltips: Reset instance, open the window, Settings. Once the last route boss dies, the timer turns green and
   shows "✓ 13:51".
 - **Line 2**: session gold per hour (best-of, wall-clock) in large type, and the
   change against the all-time average per hour (▲/▼ plus colour, so colour is never
@@ -208,8 +215,11 @@ Run 36g 60s est       Gizlock 8:21 −0:12
 
 ### Deep window (`src/Window.lua`, new, replaces `src/History.lua`)
 
-About 560px wide. The header shows the crest, the session's length and run count, and
-"Prices from Auctionator" (no scan age yet). Five tabs:
+About 560px wide. The header shows the crest, a session dropdown (current or latest
+session, earlier sessions, All time) that every tab except Records follows, the
+session's length and run count, and "Prices from Auctionator" (no scan age yet).
+With no runs at all, each tab shows a short "No runs yet: walk into Maraudon to
+start" line. Five tabs:
 
 1. **Overview**
    - Tiles: gold/hour (large, with the change against the average and the best),
@@ -238,7 +248,7 @@ About 560px wide. The header shows the crest, the session's length and run count
    - "Cash in hand": sold to vendors (`vendored`), repairs and purchases (`spent`),
      junk destroyed (`destroyed`, `destroyedValue`).
 4. **Runs**
-   - The session picker and each session's runs from the old History window, with a
+   - The selected session's runs (from the old History window), with a
      column per route-boss split, gold and deaths.
    - The best run is badged. The open run is marked.
 5. **Records** (all-time; the screenshot tab)
@@ -246,7 +256,7 @@ About 560px wide. The header shows the crest, the session's length and run count
      it has dropped), fastest fight per route boss, lifetime gold, runs and hours,
      and most skins in a run.
 
-The footer reads "Values: best of vendor / auction", with **Share to chat**, **Reset
+The footer reads "Values: best of vendor / auction", with **Share to chat**, **Start new
 session** (the existing new-session action) and **Settings** buttons.
 
 ### Themes
@@ -306,10 +316,10 @@ One shared OnUpdate driver handles tweens. AnimationGroups handle fades and slid
 | Drop toast sliding in and fading after 4 s | | kept, no slide |
 | Tab change fade-in | 0.25 s | off |
 | Theme repaint | 0.3 s | instant |
-| Crest shimmer when idle, every 30 s | | off; the setting defaults to off |
 
 Settings (`src/Settings.lua`) gain: theme (Auto by faction / Neutral / Horde /
 Alliance), reduce motion, lock panel, click-through, and drop pop-ups on or off.
+(The crest shimmer that was here was removed in settings v3.)
 
 ## Saved data changes (all additive)
 

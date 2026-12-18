@@ -30,9 +30,10 @@ end
 -- The breakdown the player asked for: what bosses dropped, what mobs dropped,
 -- what each profession gathered, and raw coin picked up. "other" is what could
 -- not be placed: chests, and every item of a run saved before sources existed.
-Stats.BUCKETS = { "boss", "mob", "skin", "herb", "coin", "other" }
+Stats.BUCKETS = { "boss", "mob", "skin", "herb", "mine", "coin", "other" }
 Stats.LABELS = {
-	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbs", coin = "Raw gold", other = "Other",
+	boss = "Bosses", mob = "Mobs", skin = "Skinning", herb = "Herbalism", mine = "Mining",
+	coin = "Raw gold", other = "Other",
 }
 
 function Stats.NewBuckets()
@@ -52,7 +53,7 @@ function Stats.RunBuckets(run)
 	for source, bucket in pairs(run.by or {}) do
 		local key = source
 		if source == "gather" then
-			local herbsOnly = run.gather and next(run.gather.herb) and not next(run.gather.skin)
+			local herbsOnly = run.gather and next(run.gather.herb or {}) and not next(run.gather.skin or {})
 			key = herbsOnly and "herb" or "skin"
 		end
 		if key ~= "other" and buckets[key] then
@@ -67,22 +68,24 @@ function Stats.RunBuckets(run)
 	buckets.other.market = math.max(0, (run.marketValue or run.itemValue) - placedMarket)
 	buckets.boss.count = #run.kills
 	buckets.mob.count = run.trashTotal
-	buckets.skin.count = run.casts and run.casts.skin or 0
-	buckets.herb.count = run.casts and run.casts.herb or 0
+	for _, entry in ipairs(ns.Data.gathering) do
+		buckets[entry.key].count = run.casts and run.casts[entry.key] or 0
+	end
 	return buckets
 end
 
--- The rows to show, in order: { key, label, vendor, market, count, share }.
+-- The rows to show, in order: { key, label, vendor, market, count, share, each }.
 -- A profession is listed when it has anything in it or is in `known` (the
 -- professions this character has been seen to use); "other" only when it holds
--- something. `total` is the vendor gold the shares are of.
+-- something. `total` is the best-of gold (Stats market) the shares are of; `each` is
+-- the best-of value of one counted thing, nil when nothing was counted.
 function Stats.Rows(buckets, total, known)
 	local rows = {}
 	for _, key in ipairs(Stats.BUCKETS) do
 		local bucket = buckets[key]
 		local used = bucket.vendor > 0 or bucket.market > 0 or bucket.count > 0
 		local show = true
-		if key == "skin" or key == "herb" then
+		if ns.Data.Gathering(key) then
 			show = used or (known and known[key]) or false
 		elseif key == "other" then
 			show = bucket.vendor > 0 or bucket.market > 0
@@ -91,11 +94,93 @@ function Stats.Rows(buckets, total, known)
 			rows[#rows + 1] = {
 				key = key, label = Stats.LABELS[key],
 				vendor = bucket.vendor, market = bucket.market, count = bucket.count,
-				share = total > 0 and bucket.vendor / total or 0,
+				share = total > 0 and bucket.market / total or 0,
+				each = bucket.count > 0 and bucket.market / bucket.count or nil,
 			}
 		end
 	end
 	return rows
+end
+
+-- A run's loot as { [id] = { name, q, n, v, w, wt, b, k } }: run.loot when it has one.
+-- A run saved before loot was kept has only its notable items (worth as if picked
+-- up now, at the 5% cut) and its gather tallies, which are by name and have no
+-- price: those come as count-only entries keyed by name (v, w and wt 0,
+-- countOnly = true), so they add to counts and never to gold.
+local function RunLoot(run)
+	if run.loot then
+		return run.loot
+	end
+	local out, byName = {}, {}
+	for _, item in ipairs(run.items) do
+		local key = item.id or item.name
+		local worth = Run.Worth(item)
+		local entry = out[key]
+		if not entry then
+			entry = { name = item.name, q = item.quality, n = 0, v = item.value or 0, w = worth, wt = 0 }
+			out[key] = entry
+			byName[item.name] = entry
+		end
+		entry.n = entry.n + item.count
+		entry.w = worth
+		entry.wt = entry.wt + worth * item.count
+	end
+	for kind, tally in pairs(run.gather or {}) do
+		for name, count in pairs(tally) do
+			local entry = byName[name]
+			if entry then
+				-- A notable gathered item is in both lists: the tally has them all.
+				entry.n, entry.k = math.max(entry.n, count), entry.k or kind
+			else
+				entry = { name = name, n = count, v = 0, w = 0, wt = 0, k = kind, countOnly = true }
+				out[name], byName[name] = entry, entry
+			end
+		end
+	end
+	return out
+end
+
+-- Adds one run's loot into the totals `loot`. Priced entries stay apart by id.
+-- A count-only entry (an older run's gather tally) merges by name: into any entry
+-- of that name, and a priced entry takes over a count-only one of its name, which
+-- moves to its id. `names` = { any = { [name] = key }, only = { [name] = key of a
+-- still count-only entry } }. entry.times counts the runs the item came from.
+local function AddLoot(loot, names, run)
+	local seen = {}
+	for id, mine in pairs(RunLoot(run)) do
+		local key = id
+		if not loot[id] then
+			if mine.countOnly then
+				key = names.any[mine.name] or id
+			elseif names.only[mine.name] then
+				local old = names.only[mine.name]
+				loot[id], loot[old] = loot[old], nil
+				if names.any[mine.name] == old then
+					names.any[mine.name] = id
+				end
+			end
+		end
+		names.only[mine.name] = nil
+		local entry = loot[key]
+		if not entry then
+			entry = { name = mine.name, n = 0, v = 0, w = 0, wt = 0, times = 0, countOnly = true }
+			loot[key] = entry
+		end
+		names.any[mine.name] = names.any[mine.name] or key
+		entry.n = entry.n + mine.n
+		entry.wt = entry.wt + (mine.wt or mine.w * mine.n)
+		entry.k = entry.k or mine.k
+		if not mine.countOnly then
+			entry.q, entry.v, entry.w, entry.b, entry.countOnly = mine.q, mine.v, mine.w, mine.b, nil
+		end
+		if entry.countOnly then
+			names.only[mine.name] = key
+		end
+		if not seen[entry] then
+			seen[entry] = true
+			entry.times = entry.times + 1
+		end
+	end
 end
 
 -- Returns a table of totals:
@@ -103,7 +188,7 @@ end
 --   splitRuns = how many of the runs recorded sources (earlier ones did not,
 --   and their items are all in buckets.other)
 --   market (gold with auction prices where better), marketPerHour, destroyed
---   gather.herb / gather.skin = { [name] = count }, gathered.herb / .skin = totals
+--   gather[key] = { [name] = count }, gathered[key] = totals, casts[key] (key per Data.gathering)
 --   runs, clears, gold, coin, itemValue, vendored, spent, itemCount
 --   killTime (run times: entry to last route boss), inside (seconds spent in
 --   the instance), elapsed (seconds of the sessions,
@@ -111,20 +196,31 @@ end
 --   bestClear / bestClearRun, avgClear, lastClear, avgDuration, avgCycle
 --   trashTotal, pulls, combat, deaths
 --   bosses[id] = { name, kills, sumAt, bestAt, fights, sumFight, bestFight }
+--   avgMarket; loot[id] = { name, q, n, v, w, wt, b, k, times } over the runs,
+--   lootByKind[profession key] = { [id] = true }; a loot entry with countOnly has no
+--   known price (gathered in a run saved before loot was kept)
 --   trash[npcID] = corpses looted, items[itemID] = { name, quality, count, value }
-function Stats.Compute(db, now, sessionID)
+-- opts.noLoot leaves loot and lootByKind empty: building them is the costly part,
+-- and the glance panel, which rebuilds often, never shows them.
+function Stats.Compute(db, now, sessionID, opts)
+	local withLoot = not (opts and opts.noLoot)
 	local s = {
 		runs = 0, clears = 0,
 		gold = 0, market = 0, destroyed = 0, splitRuns = 0,
 		buckets = Stats.NewBuckets(),
-		gather = { herb = {}, skin = {} }, gathered = { herb = 0, skin = 0 }, casts = { herb = 0, skin = 0 },
+		gather = {}, gathered = {}, casts = {},
 		coin = 0, itemValue = 0, vendored = 0, spent = 0, itemCount = 0,
 		inside = 0, killTime = 0, elapsed = 0,
 		trashTotal = 0, pulls = 0, combat = 0, deaths = 0,
 		bosses = {}, trash = {}, items = {}, quality = {},
+		loot = {}, lootByKind = {},
 	}
+	for _, entry in ipairs(ns.Data.gathering) do
+		s.gather[entry.key], s.gathered[entry.key], s.casts[entry.key] = {}, 0, 0
+		s.lootByKind[entry.key] = {}
+	end
 	local sumClear, cycles, sumCycle = 0, 0, 0
-	local spans, previous = {}, nil
+	local spans, previous, lootNames = {}, nil, { any = {}, only = {} }
 
 	for _, run in ipairs(Stats.Runs(db, sessionID)) do
 		s.runs = s.runs + 1
@@ -142,12 +238,13 @@ function Stats.Compute(db, now, sessionID)
 		s.market = s.market + Run.Market(run)
 		s.destroyed = s.destroyed + (run.destroyed or 0)
 		if run.casts then
-			s.casts.skin = s.casts.skin + (run.casts.skin or 0)
-			s.casts.herb = s.casts.herb + (run.casts.herb or 0)
+			for key in pairs(s.casts) do
+				s.casts[key] = s.casts[key] + (run.casts[key] or 0)
+			end
 		end
 		if run.gather then
 			for kind, tally in pairs(run.gather) do
-				for name, count in pairs(tally) do
+				for name, count in pairs(s.gather[kind] and tally or {}) do
 					s.gather[kind][name] = (s.gather[kind][name] or 0) + count
 					s.gathered[kind] = s.gathered[kind] + count
 				end
@@ -224,6 +321,9 @@ function Stats.Compute(db, now, sessionID)
 			end
 			entry.count = entry.count + item.count
 		end
+		if withLoot then
+			AddLoot(s.loot, lootNames, run)
+		end
 	end
 
 	-- The session being played keeps running until its next run starts: the
@@ -243,6 +343,12 @@ function Stats.Compute(db, now, sessionID)
 		s.elapsed = s.elapsed + (span.to - span.from)
 	end
 
+	for id, entry in pairs(s.loot) do
+		if entry.k and s.lootByKind[entry.k] then
+			s.lootByKind[entry.k][id] = true
+		end
+	end
+
 	if s.clears > 0 then
 		s.avgClear = sumClear / s.clears
 	end
@@ -250,6 +356,7 @@ function Stats.Compute(db, now, sessionID)
 		s.avgDuration = s.inside / s.runs
 		s.avgTime = s.killTime / s.runs
 		s.avgGold = s.gold / s.runs
+		s.avgMarket = s.market / s.runs
 		s.avgTrash = s.trashTotal / s.runs
 	end
 	if cycles > 0 then
@@ -294,4 +401,71 @@ function Stats.Sessions(db, now)
 		}
 	end
 	return list
+end
+
+-- The fastest time to `bossID` in any run but `excludeRunID`.
+function Stats.BestAt(db, bossID, excludeRunID)
+	local best
+	for _, run in ipairs(Stats.Runs(db)) do
+		if run.id ~= excludeRunID then
+			for _, kill in ipairs(run.kills) do
+				if kill.id == bossID and (not best or kill.at < best) then
+					best = kill.at
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- A session only counts toward a record when it is long enough to mean something.
+Stats.RECORD_MIN_TIME = 1800
+Stats.RECORD_MIN_RUNS = 3
+
+-- All-time bests over every saved run. Gold figures are best-of (Run.Market).
+-- Entries are nil when there is nothing to record.
+function Stats.Records(db, now)
+	local rec = { fastestFight = {}, lifetime = { gold = 0, runs = 0, elapsed = 0 } }
+	local all = Stats.Compute(db, now)
+	rec.lifetime = { gold = all.market, runs = all.runs, elapsed = all.elapsed }
+
+	for _, session in ipairs(Stats.Sessions(db, now)) do
+		local stats = session.stats
+		if stats.elapsed >= Stats.RECORD_MIN_TIME and stats.runs >= Stats.RECORD_MIN_RUNS then
+			local perHour = stats.market / stats.elapsed * 3600
+			if not rec.bestSession or perHour > rec.bestSession.perHour then
+				rec.bestSession = {
+					perHour = perHour, id = session.id, startAt = session.startAt, elapsed = stats.elapsed,
+					char = Stats.Runs(db, session.id)[1].char,
+				}
+			end
+		end
+	end
+
+	for _, run in ipairs(Stats.Runs(db)) do
+		if run.clearAt and (not rec.fastestClear or run.clearAt < rec.fastestClear.time) then
+			rec.fastestClear = { time = run.clearAt, runID = run.id, char = run.char }
+		end
+		local gold = Run.Market(run)
+		if not rec.richestRun or gold > rec.richestRun.gold then
+			rec.richestRun = { gold = gold, runID = run.id, char = run.char }
+		end
+		for _, kill in ipairs(run.kills) do
+			local best = rec.fastestFight[kill.id]
+			if kill.fight and (not best or kill.fight < best.fight) then
+				rec.fastestFight[kill.id] = { fight = kill.fight, char = run.char }
+			end
+		end
+		local skins = run.casts and run.casts.skin or 0
+		if skins > 0 and (not rec.mostSkins or skins > rec.mostSkins.count) then
+			rec.mostSkins = { count = skins, runID = run.id, char = run.char }
+		end
+	end
+
+	for id, entry in pairs(all.loot) do
+		if not entry.countOnly and (not rec.bestDrop or entry.w > rec.bestDrop.w) then
+			rec.bestDrop = { id = id, name = entry.name, q = entry.q, w = entry.w, times = entry.times }
+		end
+	end
+	return rec
 end

@@ -7,19 +7,23 @@ local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 ns.defaults = {
 	runs = {},
 	npcNames = {},
-	profs = {}, -- [character] = { skin = true, herb = true }: professions seen in use
+	profs = {}, -- [character] = { skin = true, herb = true, mine = true }: professions seen in use
 	sessions = {},
 	log = {},
 	-- rx / ry: where the panel's top-right corner sits from the screen's centre.
 	-- It is pinned by that corner so it does not jump when it changes size.
-	hud = { shown = true, auto = true, compact = true, rx = 620, ry = 260 },
+	-- theme is left nil for "follow the faction" (a nil cannot sit in a defaults table).
+	hud = {
+		shown = true, auto = true, rx = 620, ry = 260,
+		reduceMotion = false, locked = false, clickThrough = false,
+		toasts = true, tab = "overview", settingsTab = "look",
+	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
 	sounds = { on = true, good = 100, great = 20000, version = 3 },
 	useAuction = true, -- value drops at Auctionator's price when it beats the vendor
 	junk = {},         -- grey item ids looted in the instance (see src/Junk.lua)
-	junkAuto = false,  -- destroy those greys automatically
-	junkKeep = 10000,  -- ...but never a stack worth this much copper at auction
+	junkKeep = 10000,  -- never destroy a grey stack worth this much copper at auction
 	-- route is filled from Data.defaultRoute on first load; an emptied route is kept
 }
 
@@ -109,7 +113,7 @@ local function PrintStats(sessionOnly)
 	local known = db.open and db.profs[db.open.char]
 	local hours = s.elapsed / 3600
 	print("  Where it came from - vendor / auction value, share, a run, an hour:")
-	for _, row in ipairs(Stats.Rows(s.buckets, s.gold, known)) do
+	for _, row in ipairs(Stats.Rows(s.buckets, s.market, known)) do
 		local count = (row.key ~= "coin" and row.key ~= "other") and (" (" .. row.count .. ")") or ""
 		print(string.format("    %s%s: %s / %s, %d%%, %s a run, %s an hour", row.label, count,
 			ns.Money(row.vendor), ns.Money(row.market), row.share * 100 + 0.5,
@@ -200,14 +204,15 @@ local function PrintLoot()
 		print(string.format("  %s x%d (%s each at a vendor%s)", tostring(item.name), item.count,
 			ns.Money(item.value), item.ah and (", " .. ns.Money(item.ah) .. " at auction") or ""))
 	end
-	for _, kind in ipairs({ "skin", "herb" }) do
+	for _, entry in ipairs(Data.gathering) do
+		local kind = entry.key
 		if s.gathered[kind] > 0 then
 			local names = {}
 			for _, name in ipairs(Sorted(s.gather[kind], function(count) return count end)) do
 				names[#names + 1] = name .. " x" .. s.gather[kind][name]
 			end
 			local casts = s.casts[kind]
-			print(string.format("  %s: %d items%s (%.1f a run) - %s", kind == "skin" and "Skinning" or "Herbs",
+			print(string.format("  %s: %d items%s (%.1f a run) - %s", entry.label,
 				s.gathered[kind],
 				casts > 0 and (" from " .. casts .. (kind == "skin" and " corpses skinned" or " nodes picked")) or "",
 				s.gathered[kind] / s.runs, table.concat(names, ", ")))
@@ -244,14 +249,15 @@ end
 
 local function Help()
 	ns.Print("version " .. ns.Version())
-	print("  /mf - show or hide the tracker panel;  /mf mini, /mf full - small or detailed view")
+	print("  /mf - show or hide the tracker panel;  /mf full - open the window")
+	print("  /mf reset - reset the instance (from outside Maraudon)")
 	print("  /mf stats - all-time numbers;  /mf session - this session's")
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
 	print("  /mf route [boss] - list, or add / remove, the bosses that make a full clear")
-	print("  /mf history - earlier sessions and their runs;  /mf new - end this session")
+	print("  /mf history - the window (pick a session at its top);  /mf new - end this session")
 	print("  /mf config - settings (also the cog on the panel)")
-	print("  /mf junk - destroy the grey items you looted in Maraudon")
+	print("  /mf junk - destroy the next grey item you looted in Maraudon")
 	print("  /mf sound - turn sounds on or off;  /mf sound test - hear each one")
 	print("  /mf end - close the current run now;  /mf pos - put the panel back")
 	print("  /mf debug - print each tracked event;  /mf wipe confirm - delete all saved runs")
@@ -264,8 +270,10 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	local db = ns.db
 	if command == "" then
 		ns.UI.Toggle()
-	elseif command == "mini" or command == "full" or command == "more" or command == "less" then
-		ns.UI.SetCompact(command == "mini" or command == "less")
+	elseif command == "full" or command == "history" then
+		ns.Window.Toggle()
+	elseif command == "reset" then
+		ns.Tracker.ResetInstance()
 	elseif command == "stats" then
 		PrintStats(false)
 	elseif command == "session" then
@@ -280,14 +288,12 @@ SlashCmdList["MARAFARMER"] = function(msg)
 		PrintLoot()
 	elseif command == "route" then
 		Route(rest)
-	elseif command == "history" then
-		ns.History.Toggle()
 	elseif command == "new" then
 		ns.Tracker.NewSession()
 	elseif command == "config" or command == "settings" or command == "options" then
 		ns.Settings.Toggle()
 	elseif command == "junk" then
-		ns.Junk.Sweep(true)
+		ns.Junk.DestroyNext()
 	elseif command == "sound" then
 		if rest == "test" then
 			ns.Sound.Test()

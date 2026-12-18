@@ -29,9 +29,12 @@ local _, ns = ...
 -- (vendor price of looted items), vendored / spent (real money at a merchant),
 -- marketValue (the same with auction prices where better), itemCount,
 -- quality = { [quality] = count }, items = { blue-or-better or valuable drops },
--- gather = { herb = { [name] = count }, skin = { ... } } (what was gathered),
--- casts = { skin, herb } (how many corpses skinned / nodes picked),
+-- gather = { herb = { [name] = count }, skin = { ... }, mine = { ... } } (what was gathered),
+-- casts = { skin, herb, mine } (how many corpses skinned / nodes picked),
 -- destroyed / destroyedValue,
+-- loot = { [itemID] = { name, q (quality), n (count), v (vendor each), w (worth each, latest pickup),
+-- wt (worth total, exact against marketValue),
+-- b (bind type or nil), k (gathering kind or nil) } } (absent on older runs; partial on a run open across an upgrade),
 -- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths.
 
 local Run = {}
@@ -301,7 +304,7 @@ function Run.BossKill(db, now, bossID, name, route, soft)
 	return run, kill, closed
 end
 
--- A run's loot by where it came from: by.boss, by.mob, by.skin and by.herb (the
+-- A run's loot by where it came from: by.boss, by.mob, by.skin, by.herb and by.mine (the
 -- professions) and by.other (chests, anything unattributed), each { coin, items
 -- (vendor value), market (auction prices where better), count }. A run from the
 -- first build of this has by.gather for skins and herbs together.
@@ -316,15 +319,23 @@ local function Bucket(run, source)
 	return bucket
 end
 
--- What one of an item is worth: its auction price when it has one that beats
--- the vendor, else the vendor price.
+-- The auction house keeps 5% of a sale, so a listing is worth 95% of its price.
+Run.AH_CUT = 0.95
+
+-- What one of an item is worth: its auction price after the cut when that beats
+-- the vendor, else the vendor price. Bind on pickup (1) and quest (4) items
+-- cannot be listed, so they are only ever worth the vendor price.
 function Run.Worth(item)
-	return math.max(item.value or 0, item.ah or 0)
+	local vendor = item.value or 0
+	if item.bind == 1 or item.bind == 4 then
+		return vendor
+	end
+	return math.max(vendor, math.floor((item.ah or 0) * Run.AH_CUT))
 end
 
 -- item = { id, name, quality, count, value, ah, kind, source }: value is the
 -- vendor price of one, ah its auction price when it can be sold there, kind
--- "herb" or "skin" for gathered materials, source "boss" / "mob" / "other" for
+-- "skin", "herb" or "mine" for gathered materials, source "boss" / "mob" / "other" for
 -- what it was looted from. Gathered materials are their own source, whatever
 -- corpse they were skinned from.
 function Run.Loot(db, now, item)
@@ -341,15 +352,30 @@ function Run.Loot(db, now, item)
 	-- from the vendor total so the two never disagree about earlier loot.
 	run.marketValue = (run.marketValue or (run.itemValue - (item.value or 0) * count)) + worth * count
 	run.quality[quality] = (run.quality[quality] or 0) + count
-	local gathered = item.kind == "herb" or item.kind == "skin"
+	local gathered = item.kind ~= nil and ns.Data.Gathering(item.kind) ~= nil
 	local bucket = Bucket(run, gathered and item.kind or item.source or "other")
 	bucket.items = bucket.items + (item.value or 0) * count
 	bucket.market = bucket.market + worth * count
 	bucket.count = bucket.count + count
 	if gathered then
-		run.gather = run.gather or { herb = {}, skin = {} }
+		run.gather = run.gather or {}
+		run.gather[item.kind] = run.gather[item.kind] or {}
 		local tally = run.gather[item.kind]
 		tally[item.name] = (tally[item.name] or 0) + count
+	end
+	if item.id then
+		run.loot = run.loot or {}
+		local entry = run.loot[item.id]
+		if not entry then
+			entry = {
+				name = item.name, q = quality, n = 0, v = item.value or 0, w = worth, wt = 0,
+				b = item.bind, k = item.kind,
+			}
+			run.loot[item.id] = entry
+		end
+		entry.n = entry.n + count
+		entry.w = worth
+		entry.wt = entry.wt + worth * count
 	end
 	if quality >= Run.KEEP_QUALITY or worth * count >= Run.KEEP_WORTH then
 		run.items[#run.items + 1] = {
@@ -367,7 +393,12 @@ function Run.Gathered(db, now, kind)
 	if not run or not run.inside then
 		return nil
 	end
-	run.casts = run.casts or { skin = 0, herb = 0 }
+	if not run.casts then
+		run.casts = {}
+		for _, entry in ipairs(ns.Data.gathering) do
+			run.casts[entry.key] = 0
+		end
+	end
 	run.casts[kind] = (run.casts[kind] or 0) + 1
 	Touch(db, now)
 	return run
@@ -375,10 +406,25 @@ end
 
 -- `count` of a looted item worth `value` (vendor) and `worth` (best price)
 -- each were destroyed to make bag space: they no longer count as gold.
-function Run.Destroyed(db, now, count, value, worth)
+-- `itemID`, when known, takes them off the run's item counts too. The worth
+-- taken off is the loot entry's own where it has one (all of what is left when
+-- the last of the item goes), so marketValue stays the sum of the entries' wt.
+function Run.Destroyed(db, now, count, value, worth, itemID)
 	local run = db.open
 	if not run then
 		return nil
+	end
+	local lost = (worth or value) * count
+	local entry = itemID and run.loot and run.loot[itemID]
+	if entry then
+		entry.n = entry.n - count
+		if entry.n <= 0 then
+			lost = entry.wt
+			run.loot[itemID] = nil
+		else
+			lost = math.min(lost, entry.wt)
+			entry.wt = entry.wt - lost
+		end
 	end
 	run.destroyed = (run.destroyed or 0) + count
 	run.destroyedValue = (run.destroyedValue or 0) + value * count
@@ -386,9 +432,9 @@ function Run.Destroyed(db, now, count, value, worth)
 	-- Greys come off the mobs' share: that is where junk drops from.
 	local bucket = Bucket(run, "mob")
 	bucket.items = math.max(0, bucket.items - value * count)
-	bucket.market = math.max(0, bucket.market - (worth or value) * count)
+	bucket.market = math.max(0, bucket.market - lost)
 	if run.marketValue then
-		run.marketValue = math.max(0, run.marketValue - (worth or value) * count)
+		run.marketValue = math.max(0, run.marketValue - lost)
 	end
 	Touch(db, now)
 	return run

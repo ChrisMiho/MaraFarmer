@@ -61,8 +61,16 @@ function ns.Duration(seconds)
 	return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
 end
 
+-- The usual gold / silver / copper colours, the same in every theme. The one
+-- place they are set: src/Theme.lua takes them from here for its money colours.
+ns.COIN_HEX = { gold = "FFD100", silver = "C7C7CF", copper = "EDA55F" }
+
 local PLAIN = { g = "%s", s = "%s", c = "%s" }
-local COLOURED = { g = "|cffffd100%s|r", s = "|cffc7c7cf%s|r", c = "|cffeda55f%s|r" }
+local COLOURED = {
+	g = "|cff" .. ns.COIN_HEX.gold:lower() .. "%s|r",
+	s = "|cff" .. ns.COIN_HEX.silver:lower() .. "%s|r",
+	c = "|cff" .. ns.COIN_HEX.copper:lower() .. "%s|r",
+}
 
 local function Coins(copper, wrap)
 	if type(copper) ~= "number" then
@@ -89,6 +97,74 @@ end
 -- Coins with the usual gold / silver / copper colours.
 function ns.Money(copper)
 	return Coins(copper, COLOURED)
+end
+
+-- Money as the panel shows it: 100g+ gold only, 1g+ gold and silver, else silver and copper.
+-- opts.colour: wrap only the g / s / c letters.
+function ns.Gold(copper, opts)
+	if type(copper) ~= "number" then
+		return "-"
+	end
+	local wrap = opts and opts.colour and COLOURED or PLAIN
+	local sign = copper < 0 and "-" or ""
+	copper = math.floor(math.abs(copper) + 0.5)
+	local gold = math.floor(copper / 10000)
+	local silver = math.floor(copper % 10000 / 100)
+	if gold >= 100 then
+		return sign .. gold .. wrap.g:format("g")
+	elseif gold > 0 then
+		return sign .. gold .. wrap.g:format("g") .. " " .. string.format("%02d", silver) .. wrap.s:format("s")
+	elseif silver > 0 then
+		return sign .. silver .. wrap.s:format("s") .. " " .. string.format("%02d", copper % 100) .. wrap.c:format("c")
+	end
+	return sign .. copper .. wrap.c:format("c")
+end
+
+-- The most a typed amount can be: 999g 99s.
+ns.MAX_AMOUNT = 9999900
+
+-- A gold and a silver amount typed into the settings, as copper; nil when either
+-- is not a whole number or both are empty (an empty one counts as 0). Silver past
+-- 99 carries into gold; the total is clamped to ns.MAX_AMOUNT.
+function ns.ParseAmount(goldText, silverText)
+	local function Read(text)
+		text = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
+		if text == "" then
+			return 0, true
+		end
+		if not text:match("^%d+$") then
+			return nil
+		end
+		-- Long digit strings would lose precision; anything this long is clamped anyway.
+		if #text > 9 then
+			return ns.MAX_AMOUNT, false
+		end
+		return tonumber(text), false
+	end
+	local gold, noGold = Read(goldText)
+	local silver, noSilver = Read(silverText)
+	if not gold or not silver or (noGold and noSilver) then
+		return nil
+	end
+	return math.min(gold * 10000 + silver * 100, ns.MAX_AMOUNT)
+end
+
+-- A time difference with its sign, "-0:12" or "+1:03" (ASCII: the game font has no minus sign).
+function ns.Signed(seconds)
+	if type(seconds) ~= "number" then
+		return "-"
+	end
+	local text = ns.Duration(math.abs(seconds))
+	return (seconds < 0 and "-" or "+") .. text
+end
+
+-- A ratio (new / old - 1) as a signed whole percent, "+6%" or "-12%".
+function ns.Pct(ratio)
+	if type(ratio) ~= "number" then
+		return "-"
+	end
+	local value = math.floor(math.abs(ratio) * 100 + 0.5)
+	return (ratio < 0 and value > 0 and "-" or "+") .. value .. "%"
 end
 
 -- "1 run", "3 runs"

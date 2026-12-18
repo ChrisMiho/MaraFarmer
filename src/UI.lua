@@ -1,24 +1,58 @@
 local _, ns = ...
 
--- The on-screen tracker: a small draggable panel with the current run's timer,
--- boss splits and gold, the session's gold per hour, and a row of buttons.
--- Drawn from plain textures and stock fonts; no frame templates.
+-- The glance panel: four lines, about 250 px wide, that stay on screen while farming.
+--   1. crest, "RUN n" (the crest is the brand), the run timer (a tick once cleared) and three icon buttons;
+--   2. the session's gold per hour, large, and its change against the all-time rate;
+--   3. this run's gold ("est" when auction prices raised it) and the last split;
+--   4. a bar of this run's gold by source, with a legend; hovering it lists each source.
+-- Everything shown comes from View.Panel (src/View.lua), which is tested; this file only
+-- places text and textures, so it is proven in game only. Colours come from the active
+-- theme (src/Theme.lua) and are read-only there. Motion goes through src/Anim.lua, which
+-- honours "reduce motion".
+--
+-- View.Panel runs the stats twice, so the panel is rebuilt when the tracker reports a
+-- change (a burst of loot is gathered into one rebuild, COALESCE s after the first;
+-- the chips and toasts answer at once), and every 15 s (the panel alone) for the
+-- drifting rate; the once-a-second tick only rewrites the timer.
 
-local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
+local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
 
 local UI = {}
 ns.UI = UI
 
-local WIDTH, PAD, LINE = 340, 8, 14
-local COMPACT_WIDTH = 230
--- How far each of the three value columns' right edge sits from the panel's.
-local COLUMNS = { 140, 66, 0 }
-local MAX_LINES = 30
+local WIDTH, PAD, HEADER = 250, 9, 22
+local INNER = WIDTH - PAD * 2      -- the bar's width
+local ICON, BAR_HEIGHT = 14, 7
+local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with only the rate
 local BUTTON_HEIGHT = 18
+local TWEEN, TOAST_TIME = 0.45, 4
+local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
+local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
+local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
+local COLOUR = { colour = true }
+-- Legend words: the source labels (Stats.LABELS), shortened where they would crowd 250 px.
+local LEGEND = setmetatable({ herb = "Herbs", coin = "Coin" }, { __index = ns.Stats.LABELS })
+-- Used when the client has no ITEM_QUALITY_COLORS.
+local QUALITY = {
+	[0] = { 0.62, 0.62, 0.62 }, { 1, 1, 1 }, { 0.12, 1, 0 }, { 0, 0.44, 0.87 }, { 0.64, 0.21, 0.93 }, { 1, 0.5, 0 },
+}
 
-local frame, lines, buttonRow, fullButtons, sizeButton
+local frame, theme, themeKey, model
+local w = {}                       -- the panel's regions
+local last = {}                    -- what was last drawn: rate, run, runID, split
+local chipState = {}               -- Anim.Merge's state
+local chips, nextChip = {}, 1
+local toastToken = 0
+local pending                      -- a coalesced rebuild is waiting
 
--- A flat text button. `tip` is shown on hover.
+--------------------------------------------------------------------------
+-- Small builders
+--------------------------------------------------------------------------
+
+-- A flat text button. `tip` is shown on hover. Used by the settings window too.
 function UI.Button(parent, label, width, onClick, tip)
 	local button = CreateFrame("Button", nil, parent)
 	button:SetSize(width, BUTTON_HEIGHT)
@@ -48,243 +82,1003 @@ function UI.Button(parent, label, width, onClick, tip)
 	return button
 end
 
+-- The standard font at `size` with a 1px shadow, never an outline.
+local function Text(parent, size, justify)
+	local fs = parent:CreateFontString(nil, "OVERLAY")
+	fs:SetFont(FONT, size)
+	fs:SetShadowOffset(1, -1)
+	fs:SetShadowColor(0, 0, 0, 0.9)
+	fs:SetJustifyH(justify or "LEFT")
+	fs:SetWordWrap(false)
+	return fs
+end
+
+local function Solid(parent, layer)
+	local tex = parent:CreateTexture(nil, layer or "ARTWORK")
+	tex:SetTexture(WHITE)
+	return tex
+end
+
+local function Ink(fs, c, alpha)
+	fs:SetTextColor(c[1], c[2], c[3], alpha or 1)
+end
+
+local function Fill(tex, c, alpha)
+	tex:SetColorTexture(c[1], c[2], c[3], alpha or 1)
+end
+
+-- A colour code for text built from a theme colour.
+local function Code(c)
+	return string.format("|cff%02x%02x%02x", c[1] * 255 + 0.5, c[2] * 255 + 0.5, c[3] * 255 + 0.5)
+end
+
+-- Four 1px lines round `parent`; returns them for colouring.
+local function Border(parent)
+	local edges = {}
+	for i, points in ipairs({
+		{ "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" },
+		{ "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" },
+	}) do
+		local tex = Solid(parent, "BORDER")
+		tex:SetPoint(points[1])
+		tex:SetPoint(points[2])
+		if i <= 2 then
+			tex:SetHeight(1)
+		else
+			tex:SetWidth(1)
+		end
+		edges[i] = tex
+	end
+	return edges
+end
+
+local function FillAll(textures, c, alpha)
+	for _, tex in ipairs(textures) do
+		Fill(tex, c, alpha)
+	end
+end
+
+-- Gives a texture a round mask. Quietly does nothing on a client without masks.
+local function Round(owner, tex)
+	pcall(function()
+		local mask = owner:CreateMaskTexture()
+		mask:SetTexture(MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(tex)
+		tex:AddMaskTexture(mask)
+	end)
+end
+
+local function Money(copper)
+	return ns.Gold(copper, COLOUR)
+end
+
+-- A small icon button in the header: dim until hovered, with a tooltip.
+local function IconButton(texture, tip, onClick)
+	local button = CreateFrame("Button", nil, frame)
+	button:SetSize(ICON, ICON)
+	local icon = button:CreateTexture(nil, "ARTWORK")
+	icon:SetAllPoints()
+	icon:SetTexture(texture)
+	icon:SetAlpha(0.7)
+	button:SetScript("OnClick", function()
+		ns.Protect(onClick)
+	end)
+	button:SetScript("OnEnter", function(self)
+		icon:SetAlpha(1)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(tip, 1, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	button:SetScript("OnLeave", function()
+		icon:SetAlpha(0.7)
+		GameTooltip:Hide()
+	end)
+	return button
+end
+
+-- A soft white band, transparent at both edges, on `parent` (a clipping frame).
+-- Returns the frame that carries it; animate that.
+local function Shine(parent, width, height, alpha)
+	local band = CreateFrame("Frame", nil, parent)
+	band:SetSize(width, height)
+	local left, right = band:CreateTexture(nil, "OVERLAY"), band:CreateTexture(nil, "OVERLAY")
+	left:SetPoint("TOPLEFT")
+	left:SetPoint("BOTTOMRIGHT", band, "BOTTOM")
+	right:SetPoint("TOPRIGHT")
+	right:SetPoint("BOTTOMLEFT", band, "BOTTOM")
+	Anim.Gradient(left, "HORIZONTAL", { 1, 1, 1, 0 }, { 1, 1, 1, alpha })
+	Anim.Gradient(right, "HORIZONTAL", { 1, 1, 1, alpha }, { 1, 1, 1, 0 })
+	band:Hide()
+	return band
+end
+
+-- A sweep of `band` from just left of its parent to just past its right edge.
+local function Sweep(band, distance, seconds)
+	local ok, ag = pcall(function()
+		local g = band:CreateAnimationGroup()
+		local move = g:CreateAnimation("Translation")
+		move:SetOffset(distance, 0)
+		move:SetDuration(seconds)
+		move:SetSmoothing("OUT")
+		g:SetScript("OnFinished", function()
+			band:Hide()
+		end)
+		return g
+	end)
+	return ok and ag or nil
+end
+
+local function Play(band, ag)
+	if not ag or Anim.Reduced() then
+		return
+	end
+	if ag:IsPlaying() then
+		ag:Stop()
+	end
+	band:Show()
+	ag:Play()
+end
+
+--------------------------------------------------------------------------
+-- Position, lock and click-through
+--------------------------------------------------------------------------
+
 local function Place()
 	frame:ClearAllPoints()
 	frame:SetPoint("TOPRIGHT", UIParent, "CENTER", ns.db.hud.rx, ns.db.hud.ry)
 end
 
+local function DragStart()
+	if not ns.db.hud.locked then
+		frame:StartMoving()
+	end
+end
+
+local function DragStop()
+	frame:StopMovingOrSizing()
+	local right, top = frame:GetRight(), frame:GetTop()
+	local px, py = UIParent:GetCenter()
+	if right and top and px then
+		ns.db.hud.rx = math.floor(right - px + 0.5)
+		ns.db.hud.ry = math.floor(top - py + 0.5)
+	end
+	Place() -- dragging re-anchors the frame; pin it by its corner again
+end
+
+-- Click-through turns off the mouse everywhere but the settings cog, so the panel
+-- can be turned back. The reset button goes too: a stray click there cannot be undone.
+local function ApplyMouse()
+	local on = not ns.db.hud.clickThrough
+	frame:EnableMouse(on)
+	w.bar:EnableMouse(on)
+	w.reset:EnableMouse(on)
+	w.window:EnableMouse(on)
+end
+
+function UI.SetLocked(locked)
+	ns.db.hud.locked = locked and true or false
+	if frame and locked then
+		frame:StopMovingOrSizing()
+	end
+end
+
+function UI.SetClickThrough(on)
+	ns.db.hud.clickThrough = on and true or false
+	if frame then
+		ApplyMouse()
+	end
+end
+
+--------------------------------------------------------------------------
+-- Building
+--------------------------------------------------------------------------
+
+local function BuildHeader()
+	w.header = Solid(frame, "BORDER")
+	w.header:SetPoint("TOPLEFT", 1, -1)
+	w.header:SetPoint("TOPRIGHT", -1, -1)
+	w.header:SetHeight(HEADER)
+	w.rule = Solid(frame, "BORDER")
+	w.rule:SetPoint("TOPLEFT", w.header, "BOTTOMLEFT")
+	w.rule:SetPoint("TOPRIGHT", w.header, "BOTTOMRIGHT")
+	w.rule:SetHeight(2)
+
+	-- The crest: a square texture for the faction emblems, a round-masked one for
+	-- the neutral gem.
+	local box = CreateFrame("Frame", nil, frame)
+	box:SetSize(16, 16)
+	box:SetPoint("LEFT", w.header, "LEFT", 6, 0)
+	w.box = box
+	w.crest = box:CreateTexture(nil, "ARTWORK")
+	w.crest:SetAllPoints()
+	w.crestRound = box:CreateTexture(nil, "ARTWORK")
+	w.crestRound:SetAllPoints()
+	Round(box, w.crestRound)
+
+	w.settings = IconButton("Interface\\Buttons\\UI-OptionsButton", "Settings", function()
+		ns.Settings.Toggle()
+	end)
+	w.settings:SetPoint("RIGHT", w.header, "RIGHT", -6, 0)
+	w.window = IconButton("Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
+		"Open the window: sources, loot, runs and records", function()
+			ns.Window.Toggle()
+		end)
+	w.window:SetPoint("RIGHT", w.settings, "LEFT", -4, 0)
+	w.reset = IconButton("Interface\\Buttons\\UI-RefreshButton",
+		"Reset instance: the same as the portrait menu. You must be outside, and leader if grouped.", function()
+			ns.Tracker.ResetInstance()
+		end)
+	w.reset:SetPoint("RIGHT", w.window, "LEFT", -4, 0)
+
+	w.timer = Text(frame, 13, "RIGHT")
+	w.timer:SetPoint("RIGHT", w.reset, "LEFT", -8, 0)
+	w.tick = frame:CreateTexture(nil, "OVERLAY")
+	w.tick:SetSize(12, 12)
+	w.tick:SetPoint("RIGHT", w.timer, "LEFT", -2, 0)
+	w.tick:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+	w.tick:Hide()
+
+	w.title = Text(frame, 11)
+	w.title:SetPoint("LEFT", box, "RIGHT", 6, 0)
+	w.title:SetPoint("RIGHT", w.timer, "LEFT", -4, 0)
+end
+
+-- The title runs up to the tick when it shows, else up to the timer.
+local function SetTick(shown)
+	w.tick:SetShown(shown)
+	w.title:ClearAllPoints()
+	w.title:SetPoint("LEFT", w.box, "RIGHT", 6, 0)
+	w.title:SetPoint("RIGHT", shown and w.tick or w.timer, "LEFT", -4, 0)
+end
+
+local function BuildRate(body)
+	w.rate = Text(body, 22)
+	w.rate:SetPoint("TOPLEFT", body, "TOPLEFT", PAD, -7)
+	w.per = Text(body, 11)
+	w.per:SetPoint("BOTTOMLEFT", w.rate, "BOTTOMRIGHT", 4, 2)
+	w.per:SetText("/ hr")
+	w.delta = Text(body, 11, "RIGHT")
+	w.delta:SetPoint("TOPRIGHT", body, "TOPRIGHT", -PAD, -14)
+	w.arrow = body:CreateTexture(nil, "OVERLAY")
+	w.arrow:SetSize(12, 12)
+	w.arrow:SetPoint("RIGHT", w.delta, "LEFT", -1, 0)
+end
+
+local function BuildRun(body)
+	-- Line 3: this run's gold and the split.
+	local run = CreateFrame("Frame", nil, body)
+	run:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -38)
+	run:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -38)
+	run:SetHeight(16)
+	w.run = run
+	w.runLabel = Text(run, 11)
+	w.runLabel:SetPoint("LEFT", run, "LEFT", PAD, 0)
+	w.runLabel:SetText("Run")
+	w.runGold = Text(run, 13)
+	w.runGold:SetPoint("LEFT", w.runLabel, "RIGHT", 4, 0)
+	w.est = Text(run, 8)
+	w.est:SetPoint("TOPLEFT", w.runGold, "TOPRIGHT", 2, 1)
+	w.est:SetText("est")
+	w.split = Text(run, 11, "RIGHT")
+	w.split:SetPoint("RIGHT", run, "RIGHT", -PAD, 0)
+	w.splitFlash = Solid(run, "ARTWORK")
+	w.splitFlash:SetPoint("TOPLEFT", w.split, "TOPLEFT", -4, 2)
+	w.splitFlash:SetPoint("BOTTOMRIGHT", w.split, "BOTTOMRIGHT", 4, -2)
+	w.splitFlash:SetAlpha(0)
+
+	-- Line 4: the source bar, its shine and the legend.
+	local bar = CreateFrame("Frame", nil, body)
+	bar:SetSize(INNER, BAR_HEIGHT)
+	bar:SetPoint("TOPLEFT", body, "TOPLEFT", PAD, -60)
+	pcall(bar.SetClipsChildren, bar, true)
+	bar:EnableMouse(true)
+	bar:RegisterForDrag("LeftButton")
+	bar:SetScript("OnDragStart", DragStart)
+	bar:SetScript("OnDragStop", DragStop)
+	bar:SetScript("OnEnter", function(self)
+		UI.BarTooltip(self)
+	end)
+	bar:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+	w.bar = bar
+	w.barBg = Solid(bar, "BACKGROUND")
+	w.barBg:SetAllPoints()
+	w.barBg:SetColorTexture(1, 1, 1, 0.06)
+	w.segs = {}
+	w.shine = Shine(bar, 50, BAR_HEIGHT, 0.45)
+	w.shine:SetPoint("RIGHT", bar, "LEFT")
+	w.shineAnim = Sweep(w.shine, INNER + 50, 0.9)
+	w.legend = {}
+end
+
+-- One floating "+12g" chip; three are reused in turn.
+local function BuildChip()
+	local chip = CreateFrame("Frame", nil, frame)
+	chip:SetSize(40, 16)
+	chip:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -(HEADER + 36))
+	chip:SetFrameLevel(frame:GetFrameLevel() + 5)
+	chip.bg = Solid(chip, "BACKGROUND")
+	chip.bg:SetAllPoints()
+	chip.bg:SetColorTexture(0, 0, 0, 0.6)
+	chip.edges = Border(chip)
+	chip.text = Text(chip, 12, "CENTER")
+	chip.text:SetPoint("CENTER")
+	chip:Hide()
+	local ok, ag = pcall(function()
+		local g = chip:CreateAnimationGroup()
+		local steps = {
+			{ 0, 1, 0.2, 4 },   -- fade in, start rising
+			{ 1, 1, 0.4, 8 },   -- hold
+			{ 1, 0, 0.8, 10 },  -- fade out while still rising (1.4 s in all)
+		}
+		for order, s in ipairs(steps) do
+			local alpha = g:CreateAnimation("Alpha")
+			alpha:SetFromAlpha(s[1])
+			alpha:SetToAlpha(s[2])
+			alpha:SetDuration(s[3])
+			alpha:SetOrder(order)
+			local move = g:CreateAnimation("Translation")
+			move:SetOffset(0, s[4])
+			move:SetDuration(s[3])
+			move:SetOrder(order)
+			move:SetSmoothing(order == 1 and "IN" or "OUT")
+		end
+		g:SetToFinalAlpha(true)
+		g:SetScript("OnFinished", function()
+			chip:Hide()
+		end)
+		return g
+	end)
+	chip.ag = ok and ag or nil
+	return chip
+end
+
+local function BuildToast()
+	local toast = CreateFrame("Frame", nil, frame)
+	toast:SetSize(WIDTH, 40)
+	toast:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", 0, -6)
+	toast.bg = Solid(toast, "BACKGROUND")
+	toast.bg:SetAllPoints()
+	toast.edges = Border(toast)
+	toast.icon = toast:CreateTexture(nil, "ARTWORK")
+	toast.icon:SetSize(28, 28)
+	toast.icon:SetPoint("LEFT", toast, "LEFT", 7, 0)
+	toast.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	Round(toast, toast.icon)
+	toast.name = Text(toast, 12)
+	toast.name:SetPoint("TOPLEFT", toast.icon, "TOPRIGHT", 8, -1)
+	toast.name:SetPoint("RIGHT", toast, "RIGHT", -8, 0)
+	toast.sub = Text(toast, 10)
+	toast.sub:SetPoint("BOTTOMLEFT", toast.icon, "BOTTOMRIGHT", 8, 1)
+	toast.sub:SetPoint("RIGHT", toast, "RIGHT", -8, 0)
+	toast:Hide()
+	local ok, ag = pcall(function()
+		local g = toast:CreateAnimationGroup()
+		local fade = g:CreateAnimation("Alpha")
+		fade:SetFromAlpha(1)
+		fade:SetToAlpha(0)
+		fade:SetDuration(0.5)
+		g:SetToFinalAlpha(true)
+		g:SetScript("OnFinished", function()
+			toast:Hide()
+		end)
+		return g
+	end)
+	toast.out = ok and ag or nil
+	w.toast = toast
+end
+
+--------------------------------------------------------------------------
+-- Painting (theme colours) and drawing (the model)
+--------------------------------------------------------------------------
+
+local function Faded(c, alpha)
+	return { c[1], c[2], c[3], alpha }
+end
+
+-- Sets every colour that comes from the theme and does not depend on the numbers.
+local function Paint()
+	themeKey = Theme.Key(ns.db, ns.Call(UnitFactionGroup, "player"))
+	theme = Theme.Get(themeKey)
+	-- Panel colour at the top fading to the background (SetGradient runs bottom to top).
+	Anim.Gradient(w.bg, "VERTICAL", Faded(theme.bg, 0.94), Faded(theme.panel, 0.94))
+	Anim.Gradient(w.header, "VERTICAL", Faded(theme.hdr2, 1), Faded(theme.hdr1, 1))
+	FillAll(w.edges, theme.accent, 0.55)
+	Fill(w.rule, theme.accent2)
+
+	local crest = theme.crest
+	local round = themeKey == "neutral"
+	local shown, hidden = round and w.crestRound or w.crest, round and w.crest or w.crestRound
+	shown:SetTexture(crest.texture)
+	shown:SetTexCoord(unpack(crest.coords))
+	shown:Show()
+	hidden:Hide()
+
+	Ink(w.title, theme.muted)
+	Ink(w.rate, theme.text)
+	Ink(w.per, theme.muted)
+	Ink(w.runLabel, theme.muted)
+	Ink(w.runGold, theme.text)
+	Ink(w.est, theme.muted)
+	Ink(w.split, theme.text)
+	for _, chip in ipairs(chips) do
+		FillAll(chip.edges, theme.accent2, 0.6)
+	end
+	Anim.Gradient(w.toast.bg, "VERTICAL", Faded(theme.bg, 0.94), Faded(theme.panel, 0.94))
+end
+
+-- Segment widths from the values, rounded so they meet edge to edge.
+local function DrawBar(bar)
+	local total = 0
+	for _, seg in ipairs(bar) do
+		total = total + seg.value
+	end
+	local sum, x = 0, 0
+	for i, seg in ipairs(bar) do
+		local tex = w.segs[i]
+		if not tex then
+			tex = Solid(w.bar, "ARTWORK")
+			w.segs[i] = tex
+		end
+		sum = sum + seg.value
+		local right = total > 0 and math.floor(sum / total * INNER + 0.5) or 0
+		if right > x then
+			tex:ClearAllPoints()
+			tex:SetPoint("TOPLEFT", w.bar, "TOPLEFT", x, 0)
+			tex:SetSize(right - x, BAR_HEIGHT)
+			Fill(tex, theme.bar[seg.colourKey] or theme.bar.other)
+			tex:Show()
+		else
+			tex:Hide()
+		end
+		x = right
+	end
+	for i = #bar + 1, #w.segs do
+		w.segs[i]:Hide()
+	end
+
+	-- The legend: a dot and the source's key, as many as fit on one line.
+	local left = 0
+	for i, seg in ipairs(bar) do
+		local item = w.legend[i]
+		if not item then
+			item = { dot = Solid(w.body, "ARTWORK"), text = Text(w.body, 9) }
+			item.dot:SetSize(6, 6)
+			w.legend[i] = item
+		end
+		item.text:SetText(LEGEND[seg.key] or seg.label or seg.key)
+		local width = 6 + 3 + item.text:GetStringWidth() + 8
+		local fits = left + width - 8 <= INNER
+		item.dot:SetShown(fits)
+		item.text:SetShown(fits)
+		if fits then
+			item.dot:ClearAllPoints()
+			item.dot:SetPoint("TOPLEFT", w.bar, "BOTTOMLEFT", left, -6)
+			item.text:ClearAllPoints()
+			item.text:SetPoint("LEFT", item.dot, "RIGHT", 3, 0)
+			Fill(item.dot, theme.bar[seg.colourKey] or theme.bar.other)
+			Ink(item.text, theme.muted)
+		end
+		left = left + width
+	end
+	for i = #bar + 1, #w.legend do
+		w.legend[i].dot:Hide()
+		w.legend[i].text:Hide()
+	end
+end
+
+-- Counts a money figure from what was shown to the new value.
+local function CountUp(fs, key, value)
+	if value == nil then
+		last[key] = nil
+		-- Through Anim.Tween so a count still running cannot overwrite the dash.
+		Anim.Tween(fs, 0, 0, 0, function()
+			return "-"
+		end)
+		return
+	end
+	if last[key] ~= value then
+		Anim.Tween(fs, last[key] or value, value, TWEEN, Money)
+		last[key] = value
+	end
+end
+
+local function DrawSplit(p)
+	local split = p.split
+	if not split then
+		w.split:SetText("")
+		last.split = nil
+		return
+	end
+	local muted = Code(theme.muted)
+	local text = muted .. split.name .. "|r " .. (split.best and (muted .. "best|r ") or "") .. split.at
+	if split.delta then
+		text = text .. " " .. Code(split.ahead and theme.pos or theme.neg) .. split.delta .. "|r"
+	end
+	w.split:SetText(text)
+	-- A new kill with a time to beat flashes green or red. Not on the first draw
+	-- after a reload, which is not news.
+	local key = p.runID .. ":" .. split.name .. ":" .. split.at
+	if split.delta and last.split and last.split ~= key then
+		local c = split.ahead and theme.pos or theme.neg
+		Anim.Flash(w.splitFlash, c[1] * 0.45, c[2] * 0.45, c[3] * 0.45)
+	end
+	last.split = key
+end
+
+local function Draw(p)
+	if p.empty then
+		w.title:SetText("Waiting for a run")
+		w.timer:SetText("")
+		SetTick(false)
+		w.body:Hide()
+		frame:SetHeight(HEADER + 4)
+		return
+	end
+	w.body:Show()
+	CountUp(w.rate, "rate", p.perHourValue)
+	if p.delta and p.delta.flat then
+		w.delta:SetText(p.delta.pct .. " vs avg")
+		Ink(w.delta, theme.text)
+		w.arrow:Hide()
+	elseif p.delta then
+		local c = p.delta.up and theme.pos or theme.neg
+		w.delta:SetText(p.delta.pct .. " vs avg")
+		Ink(w.delta, c)
+		w.arrow:SetTexture(p.delta.up and "Interface\\Buttons\\Arrow-Up-Up" or "Interface\\Buttons\\Arrow-Down-Up")
+		w.arrow:SetVertexColor(c[1], c[2], c[3])
+		w.arrow:Show()
+	else
+		w.delta:SetText("")
+		w.arrow:Hide()
+	end
+
+	if not p.runID then
+		w.title:SetText("SESSION")
+		w.timer:SetText("")
+		SetTick(false)
+		w.run:Hide()
+		w.bar:Hide()
+		DrawBar({})
+		last.runID, last.run, last.split = nil, nil, nil
+		w.body:SetHeight(BODY_RATE)
+		frame:SetHeight(HEADER + 3 + BODY_RATE)
+		return
+	end
+	if last.runID ~= p.runID then
+		last.runID, last.run = p.runID, nil
+	end
+	w.run:Show()
+	w.bar:Show()
+	w.title:SetText(p.title)
+	w.timer:SetText(p.timer)
+	Ink(w.timer, p.cleared and theme.pos or theme.text)
+	SetTick(p.cleared)
+	CountUp(w.runGold, "run", p.runValue)
+	w.est:SetShown(p.est)
+	DrawSplit(p)
+	DrawBar(p.bar or {})
+	w.body:SetHeight(BODY_FULL)
+	frame:SetHeight(HEADER + 3 + BODY_FULL)
+end
+
+-- The bar's tooltip: each source's gold and share, then the vendor-only total.
+function UI.BarTooltip(owner)
+	local p = model
+	if not p or not p.runID then
+		return
+	end
+	GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	GameTooltip:SetText("This run by source", theme.text[1], theme.text[2], theme.text[3])
+	for _, seg in ipairs(p.bar or {}) do
+		local c = theme.bar[seg.colourKey] or theme.bar.other
+		GameTooltip:AddDoubleLine(seg.label, seg.gold .. "  " .. seg.pct, c[1], c[2], c[3], 1, 1, 1)
+	end
+	local m = theme.muted
+	GameTooltip:AddDoubleLine("Vendor only", p.vendorOnly, m[1], m[2], m[3], 1, 1, 1)
+	if p.est then
+		GameTooltip:AddLine("Includes auction prices (est)", m[1], m[2], m[3])
+	end
+	GameTooltip:Show()
+end
+
+--------------------------------------------------------------------------
+-- Loot feedback: chips, pulse, shine, toast
+--------------------------------------------------------------------------
+
+local function ShowChip(shown)
+	if Anim.Reduced() then
+		return
+	end
+	local chip = chips[nextChip]
+	nextChip = nextChip % #chips + 1
+	chip.text:SetText("+" .. ns.Gold(shown.amount))
+	Ink(chip.text, theme.bar[shown.key] or theme.bar.other)
+	chip:SetWidth(chip.text:GetStringWidth() + 12)
+	chip:Show()
+	if chip.ag then
+		if chip.ag:IsPlaying() then
+			chip.ag:Stop()
+		end
+		chip.ag:Play()
+	else
+		chip:Hide()
+	end
+	Anim.Pulse(w.edge)
+	if w.bar:IsShown() then
+		Play(w.shine, w.shineAnim)
+	end
+end
+
+-- Gold just gained: `key` is the source (a Stats.BUCKETS key), `amount` copper.
+-- A burst of fast loot becomes one chip; what is held shows from the ticker.
+function UI.Gained(key, amount)
+	if not frame or not frame:IsShown() or type(amount) ~= "number" or amount <= 0 then
+		return
+	end
+	local shown = Anim.Merge(chipState, GetTime(), amount, key)
+	if shown then
+		ShowChip(shown)
+	end
+end
+
+local function Flush()
+	if not frame or not frame:IsShown() then
+		return
+	end
+	local shown = Anim.Flush(chipState, GetTime())
+	if shown then
+		ShowChip(shown)
+	end
+end
+
+local function QualityColour(quality)
+	local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+	if type(c) == "table" and c.r then
+		return c.r, c.g, c.b
+	end
+	c = QUALITY[quality] or QUALITY[1]
+	return c[1], c[2], c[3]
+end
+
+-- A good drop: `item` as given to Run.Loot, `worth` the value of one.
+function UI.Drop(item, worth)
+	if not frame or not frame:IsShown() or ns.db.hud.toasts == false then
+		return
+	end
+	local toast, count = w.toast, item.count or 1
+	local r, g, b = QualityColour(item.quality or 1)
+	toast.name:SetText("[" .. tostring(item.name) .. "]" .. (count > 1 and (" x" .. count) or ""))
+	toast.name:SetTextColor(r, g, b)
+	FillAll(toast.edges, { r, g, b }, 0.8)
+	local key = item.kind or item.source or "other"
+	toast.sub:SetText((Stats.LABELS[key] or key) .. " - " .. Money(worth * count)
+		.. ((worth > (item.value or 0)) and " est" or ""))
+	Ink(toast.sub, theme.muted)
+	local getIcon = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+	local icon = item.id and ns.Call(getIcon, item.id)
+	toast.icon:SetTexture((type(icon) == "number" or type(icon) == "string") and icon or UNKNOWN_ICON)
+
+	if toast.out and toast.out:IsPlaying() then
+		toast.out:Stop()
+	end
+	toast:Show()
+	Anim.FadeIn(toast, 0.35, 8)
+	toastToken = toastToken + 1
+	local mine = toastToken
+	ns.After(TOAST_TIME, function()
+		if mine ~= toastToken then
+			return
+		end
+		if toast.out then
+			toast.out:Play()
+		else
+			toast:Hide()
+		end
+	end)
+end
+
+-- A flat bordered button for the window and the settings; PaintButton colours it.
+local function FlatButton(parent, label, width, onClick)
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(width, BUTTON_HEIGHT)
+	button.bg = Solid(button, "BACKGROUND")
+	button.bg:SetAllPoints()
+	button.bg:SetColorTexture(1, 1, 1, 0.06)
+	button.edges = Border(button)
+	button.hover = button:CreateTexture(nil, "HIGHLIGHT")
+	button.hover:SetAllPoints()
+	button.text = Text(button, 10, "CENTER")
+	button.text:SetPoint("CENTER", 0, 0)
+	button.text:SetText(label)
+	button:SetScript("OnClick", function(self)
+		ns.Protect(onClick, self)
+	end)
+	return button
+end
+
+-- `edge` is the border's colour: the accent unless given (the red-edged button).
+local function PaintButton(button, t, edge)
+	FillAll(button.edges, edge or t.accent, 0.5)
+	Fill(button.hover, t.money.gold, 0.2)
+	Ink(button.text, t.text)
+end
+
+-- The crest of the window headers: a square texture for the faction emblems and
+-- a round-masked one for the neutral gem. PaintCrest shows the theme's.
+local function Crest(parent, size)
+	local box = CreateFrame("Frame", nil, parent)
+	box:SetSize(size, size)
+	box.square = box:CreateTexture(nil, "ARTWORK")
+	box.square:SetAllPoints()
+	box.round = box:CreateTexture(nil, "ARTWORK")
+	box.round:SetAllPoints()
+	Round(box, box.round)
+	return box
+end
+
+local function PaintCrest(box, key, t)
+	local round = key == "neutral"
+	local shown, hidden = round and box.round or box.square, round and box.square or box.round
+	shown:SetTexture(t.crest.texture)
+	shown:SetTexCoord(unpack(t.crest.coords))
+	shown:Show()
+	hidden:Hide()
+end
+
+-- An "x" in the top right corner; PaintClose gives it the theme's colours.
+local function CloseButton(parent, onClick)
+	local close = CreateFrame("Button", nil, parent)
+	close:SetSize(18, 18)
+	close.text = Text(close, 13, "CENTER")
+	close.text:SetPoint("CENTER", 0, 1)
+	close.text:SetText("x")
+	close:SetScript("OnClick", function()
+		ns.Protect(onClick)
+	end)
+	close:SetScript("OnEnter", function(self)
+		if self.theme then
+			Ink(self.text, self.theme.text)
+		end
+	end)
+	close:SetScript("OnLeave", function(self)
+		if self.theme then
+			Ink(self.text, self.theme.muted)
+		end
+	end)
+	return close
+end
+
+local function PaintClose(close, t)
+	close.theme = t
+	Ink(close.text, t.muted)
+end
+
+-- A strip of tabs standing on `line` (a 1px rule), from `x` along it, each
+-- `height` tall. defs: { { key, label } }. PaintTabs marks the one in front.
+local function Tabs(parent, line, x, height, defs, onSelect)
+	local tabs = {}
+	for _, def in ipairs(defs) do
+		local tab = CreateFrame("Button", nil, parent)
+		tab.key = def.key
+		tab.text = Text(tab, 10, "CENTER")
+		tab.text:SetPoint("CENTER", 0, 0)
+		tab.text:SetText(def.label:upper())
+		tab:SetSize(math.floor(tab.text:GetStringWidth() + 0.5) + 24, height)
+		tab:SetPoint("BOTTOMLEFT", line, "TOPLEFT", x, 0)
+		tab.bg = Solid(tab, "BACKGROUND")
+		tab.bg:SetAllPoints()
+		tab.line = Solid(tab, "ARTWORK")
+		tab.line:SetPoint("BOTTOMLEFT", 8, 0)
+		tab.line:SetPoint("BOTTOMRIGHT", -8, 0)
+		tab.line:SetHeight(2)
+		tab:SetScript("OnClick", function(self)
+			ns.Protect(onSelect, self.key)
+		end)
+		tab:SetScript("OnEnter", function(self)
+			if self.theme then
+				Ink(self.text, self.theme.text)
+			end
+		end)
+		tab:SetScript("OnLeave", function(self)
+			if self.theme then
+				Ink(self.text, self.on and self.theme.text or self.theme.muted)
+			end
+		end)
+		tabs[#tabs + 1] = tab
+		x = x + tab:GetWidth() + 2
+	end
+	return tabs
+end
+
+local function PaintTabs(tabs, current, t)
+	for _, tab in ipairs(tabs) do
+		local on = tab.key == current
+		tab.on, tab.theme = on, t
+		Fill(tab.bg, t.accent, 0.18)
+		tab.bg:SetShown(on)
+		Fill(tab.line, t.accent2)
+		tab.line:SetShown(on)
+		Ink(tab.text, on and t.text or t.muted)
+	end
+end
+
+-- Pools of reusable regions on `owner` (a table with a `pools` field): PoolBegin
+-- before a draw, PoolGet for each region the draw needs (made by create(owner)
+-- when the pool has none free), PoolFinish to hide the ones not used this time.
+local function PoolBegin(owner)
+	for _, pool in pairs(owner.pools) do
+		pool.used = 0
+	end
+end
+
+local function PoolGet(owner, name, create)
+	local pool = owner.pools[name]
+	if not pool then
+		pool = { items = {}, used = 0 }
+		owner.pools[name] = pool
+	end
+	pool.used = pool.used + 1
+	local item = pool.items[pool.used]
+	if not item then
+		item = create(owner)
+		pool.items[pool.used] = item
+	end
+	item:Show()
+	return item
+end
+
+local function PoolFinish(owner)
+	for _, pool in pairs(owner.pools) do
+		for i = pool.used + 1, #pool.items do
+			pool.items[i]:Hide()
+		end
+	end
+end
+
+-- A scrolling list's thumb and mouse wheel. `pane` has `scroll` (the ScrollFrame),
+-- `thumb` (a texture), `height` (its content's height) and `view` (what shows).
+local function Thumb(pane)
+	local view = pane.view
+	local range = math.max(0, pane.height - view)
+	if range <= 0 then
+		pane.thumb:Hide()
+		return
+	end
+	local size = math.max(16, view * view / pane.height)
+	local at = math.min(pane.scroll:GetVerticalScroll() or 0, range)
+	pane.thumb:SetHeight(size)
+	pane.thumb:ClearAllPoints()
+	pane.thumb:SetPoint("TOPLEFT", pane.scroll, "TOPRIGHT", pane.thumbX or 5, -(view - size) * at / range)
+	pane.thumb:Show()
+end
+
+local function Wheel(pane, delta, step)
+	local range = math.max(0, pane.height - pane.view)
+	local at = (pane.scroll:GetVerticalScroll() or 0) - delta * step
+	pane.scroll:SetVerticalScroll(math.min(math.max(at, 0), range))
+	Thumb(pane)
+end
+
+-- The builders src/Window.lua and src/Settings.lua share, so the frames draw alike.
+UI.Kit = {
+	ARROW_UP = "Interface\\Buttons\\Arrow-Up-Up", ARROW_DOWN = "Interface\\Buttons\\Arrow-Down-Up",
+	PoolBegin = PoolBegin, PoolGet = PoolGet, PoolFinish = PoolFinish, Thumb = Thumb, Wheel = Wheel,
+	FONT = FONT, Text = Text, Solid = Solid, Ink = Ink, Fill = Fill, FillAll = FillAll, Code = Code,
+	Border = Border, Round = Round, Faded = Faded, QualityColour = QualityColour,
+	FlatButton = FlatButton, PaintButton = PaintButton, Crest = Crest, PaintCrest = PaintCrest,
+	CloseButton = CloseButton, PaintClose = PaintClose, Tabs = Tabs, PaintTabs = PaintTabs,
+}
+
+--------------------------------------------------------------------------
+-- The frame
+--------------------------------------------------------------------------
+
+local function Tick(elapsed)
+	local now = ns.Now()
+	if Run.CloseStale(ns.db, now) then
+		elapsed.full = 0
+		UI.Refresh()
+	elseif elapsed.full >= FULL_REFRESH then
+		-- Only the panel: the window is refreshed on changes, not on a timer.
+		elapsed.full = 0
+		model = View.Panel(ns.db, now)
+		Draw(model)
+	else
+		local run = ns.db.open
+		if run and model and model.runID == run.id then
+			w.timer:SetText(ns.Duration(Run.Time(run, now)))
+		end
+	end
+end
+
 local function Build()
 	frame = CreateFrame("Frame", "MaraFarmerHUD", UIParent)
-	frame:SetSize(WIDTH, 100)
+	frame:SetSize(WIDTH, HEADER + 4)
 	frame:SetFrameStrata("MEDIUM")
 	frame:SetClampedToScreen(true)
 	frame:SetMovable(true)
 	frame:EnableMouse(true)
 	frame:RegisterForDrag("LeftButton")
-	frame:SetScript("OnDragStart", frame.StartMoving)
-	frame:SetScript("OnDragStop", function(self)
-		self:StopMovingOrSizing()
-		local right, top = self:GetRight(), self:GetTop()
-		local px, py = UIParent:GetCenter()
-		if right and top and px then
-			ns.db.hud.rx = math.floor(right - px + 0.5)
-			ns.db.hud.ry = math.floor(top - py + 0.5)
-		end
-		Place() -- dragging re-anchors the frame; pin it by its corner again
-	end)
+	frame:SetScript("OnDragStart", DragStart)
+	frame:SetScript("OnDragStop", DragStop)
 
-	local bg = frame:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints()
-	bg:SetColorTexture(0, 0, 0, 0.6)
+	w.bg = Solid(frame, "BACKGROUND")
+	w.bg:SetAllPoints()
+	-- The border sits on its own frame so the loot pulse can dim and lift it.
+	w.edge = CreateFrame("Frame", nil, frame)
+	w.edge:SetAllPoints()
+	w.edges = Border(w.edge)
+	BuildHeader()
 
-	lines = {}
-	for i = 1, MAX_LINES do
-		local left = frame:CreateFontString(nil, "OVERLAY", i == 1 and "GameFontNormal" or "GameFontHighlightSmall")
-		left:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -PAD - (i - 1) * LINE)
-		left:SetJustifyH("LEFT")
-		local cells = {}
-		for column = 1, 3 do
-			local cell = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			cell:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD - COLUMNS[column], -PAD - (i - 1) * LINE)
-			cell:SetJustifyH("RIGHT")
-			cells[column] = cell
-		end
-		lines[i] = { left = left, cells = cells }
+	local body = CreateFrame("Frame", nil, frame)
+	body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -(HEADER + 3))
+	body:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -(HEADER + 3))
+	body:SetHeight(BODY_FULL)
+	w.body = body
+	BuildRate(body)
+	BuildRun(body)
+	for i = 1, 3 do
+		chips[i] = BuildChip()
 	end
+	BuildToast()
 
-	buttonRow = CreateFrame("Frame", nil, frame)
-	buttonRow:SetSize(WIDTH - PAD * 2, BUTTON_HEIGHT)
-	buttonRow:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, PAD)
-	local history = UI.Button(buttonRow, "History", 64, function()
-		ns.History.Toggle()
-	end, "Earlier farming sessions and their runs.")
-	history:SetPoint("LEFT", buttonRow, "LEFT", 0, 0)
-	local new = UI.Button(buttonRow, "New session", 84, function()
-		ns.Tracker.NewSession()
-	end, "End this session and its run now. Your next run starts a fresh session; nothing is deleted.")
-	new:SetPoint("LEFT", history, "RIGHT", 4, 0)
-	local reset = UI.Button(buttonRow, "Reset instance", 84, function()
-		ns.Tracker.ResetInstance()
-	end, "Reset your dungeons, the same as the portrait menu. Needs you outside, and party leader if grouped.")
-	reset:SetPoint("LEFT", new, "RIGHT", 4, 0)
-	fullButtons = { history, new, reset }
-
-	-- Switches between the small view and the detailed one.
-	sizeButton = UI.Button(buttonRow, "More", 44, function()
-		UI.SetCompact(not ns.db.hud.compact)
-	end, "Switch between the small view and the full breakdown.")
-
-	-- The cog: the game's own options-button art, with a plain fallback label
-	-- behind it in case this client lacks the texture.
-	local cog = UI.Button(buttonRow, "", BUTTON_HEIGHT, function()
-		ns.Settings.Toggle()
-	end, "Settings: sounds, drop values, which bosses make a clear.")
-	cog:SetPoint("RIGHT", buttonRow, "RIGHT", 0, 0)
-	sizeButton:SetPoint("RIGHT", cog, "LEFT", -4, 0)
-	cog.text:SetText("*")
-	local icon = cog:CreateTexture(nil, "ARTWORK")
-	icon:SetPoint("TOPLEFT", 1, -1)
-	icon:SetPoint("BOTTOMRIGHT", -1, 1)
-	icon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
-	if icon:GetTexture() then
-		cog.text:SetText("")
-	end
-
-	-- The timer ticks once a second while the panel is up.
-	local since = 0
+	-- Once a second: the timer, and now and then a full rebuild.
+	local since, elapsed = 0, { full = 0 }
 	frame:SetScript("OnUpdate", function(_, dt)
 		since = since + dt
 		if since >= 1 then
+			elapsed.full = elapsed.full + since
 			since = 0
-			Run.CloseStale(ns.db, ns.Now())
-			UI.Refresh()
+			ns.Protect(Tick, elapsed)
 		end
 	end)
+	C_Timer.NewTicker(Anim.CHIP_GAP, function()
+		ns.Protect(Flush)
+	end)
 
+	Paint()
 	Place()
 end
 
-local GREY, GREEN = "|cff888888", "|cff40d040"
-
--- What the panel says, as { { left, right } }. Split out so it can be tested.
--- The small view: which run this is, and time and gold for the run and for
--- the session. Rows are { label, "", time, gold }.
-function UI.CompactLines(db, now)
-	local out = {}
-	local run = db.open
-	local session = db.session and Stats.Compute(db, now, db.session.id)
-	local count = session and session.runs or 0
-	if run then
-		local state = run.inside and "" or (GREY .. " (out)|r")
-		out[#out + 1] = { "MaraFarmer", "", "", "Run #" .. run.id .. state }
-		local time = run.clearAt and (GREEN .. ns.Duration(run.clearAt) .. "|r") or ns.Duration(Run.Time(run, now))
-		out[#out + 1] = { "This run", "", time, ns.Money(Run.Gold(run)) }
-	else
-		out[#out + 1] = { "MaraFarmer", "", "", GREY .. "waiting for a run|r" }
-	end
-	if session and count > 0 then
-		out[#out + 1] = { "Session" .. GREY .. " (" .. ns.Count(count, "run") .. ")|r", "",
-			ns.Duration(session.elapsed), ns.Money(session.gold) }
-	end
-	return out
-end
-
-function UI.Lines(db, now)
-	if db.hud and db.hud.compact then
-		return UI.CompactLines(db, now)
-	end
-	local out = {}
-	-- A row is a label and up to three right-aligned columns. With one value
-	-- it sits in the last column.
-	local function add(left, a, b, c)
-		if b == nil and c == nil then
-			out[#out + 1] = { left or "", "", "", a or "" }
-		else
-			out[#out + 1] = { left or "", a or "", b or "", c or "" }
-		end
-	end
-
-	local run = db.open
-	local all = Stats.Compute(db, now)
-	local session = db.session and Stats.Compute(db, now, db.session.id)
-
-	if run then
-		local state = run.inside and "" or (GREY .. " (out)|r")
-		add("MaraFarmer", "Run #" .. run.id .. state)
-		-- The run's timer stops when the last route boss dies; the session's
-		-- clock below keeps going.
-		local best = all.bestClear and (GREY .. "best " .. ns.Duration(all.bestClear) .. "|r") or ""
-		if run.clearAt then
-			add(GREEN .. ns.Duration(run.clearAt) .. "  cleared|r", best)
-		else
-			add(ns.Duration(Run.Time(run, now)), best)
-		end
-
-		local shown = {}
-		for _, id in ipairs(Data.order) do
-			local kill = Run.Killed(run, id)
-			if kill or db.route[id] then
-				shown[id] = true
-				if kill then
-					local fight = kill.fight and (GREY .. "  " .. ns.Duration(kill.fight) .. " fight|r") or ""
-					add(GREEN .. Data.bosses[id] .. "|r", ns.Duration(kill.at) .. fight)
-				else
-					add(GREY .. Data.bosses[id] .. "|r", GREY .. "-|r")
-				end
-			end
-		end
-		for _, kill in ipairs(run.kills) do
-			if not shown[kill.id] then
-				add(GREEN .. tostring(kill.name) .. "|r", ns.Duration(kill.at))
-			end
-		end
-
-		-- Where the run's gold came from: vendor value, value at auction
-		-- prices where better, and each bucket's share of the vendor gold.
-		local known = db.profs and db.profs[run.char]
-		local gold = Run.Gold(run)
-		add("This run", GREY .. "vendor|r", GREY .. "auction|r", GREY .. "share|r")
-		for _, row in ipairs(Stats.Rows(Stats.RunBuckets(run), gold, known)) do
-			local label = GREY .. "  " .. row.label .. "|r"
-			if row.key ~= "coin" and row.key ~= "other" then
-				label = label .. GREY .. " (" .. row.count .. ")|r"
-			end
-			add(label, ns.Money(row.vendor), ns.Money(row.market), string.format("%d%%", row.share * 100 + 0.5))
-		end
-		add("  Total", ns.Money(gold), ns.Money(Run.Market(run)), "")
-		if run.clearAt then
-			add(GREY .. "  since the clear|r", ns.Duration(now - run.startAt - run.clearAt))
-		end
-	else
-		add("MaraFarmer", GREY .. "waiting for a run|r")
-	end
-
-	if session and session.runs > 0 then
-		local known = db.profs and run and db.profs[run.char]
-		local hours = session.elapsed / 3600
-		add("Session", ns.Count(session.runs, "run") .. ", " .. ns.Duration(session.elapsed))
-		if session.avgClear then
-			add(GREY .. "  average clear|r", ns.Duration(session.avgClear))
-		end
-		-- Per bucket: the average a run, and what it adds to the hourly rate
-		-- at vendor and at auction prices.
-		add("", GREY .. "a run|r", GREY .. "an hour|r", GREY .. "auction|r")
-		for _, row in ipairs(Stats.Rows(session.buckets, session.gold, known)) do
-			add(GREY .. "  " .. row.label .. "|r", ns.Money(row.vendor / session.runs),
-				hours > 0 and ns.Money(row.vendor / hours) or "-",
-				hours > 0 and ns.Money(row.market / hours) or "-")
-		end
-		add("  Total", ns.Money(session.gold / session.runs),
-			session.perHour and ns.Money(session.perHour) or "-",
-			session.marketPerHour and ns.Money(session.marketPerHour) or "-")
-	end
-	return out
-end
-
-function UI.Refresh()
-	if ns.History then
-		ns.History.Refresh()
-	end
+-- Rebuilds the panel's model and draws it now.
+local function Redraw()
 	if not frame or not frame:IsShown() then
 		return
 	end
-	local compact = ns.db.hud.compact
-	local width = compact and COMPACT_WIDTH or WIDTH
-	frame:SetWidth(width)
-	buttonRow:SetWidth(width - PAD * 2)
-	for _, button in ipairs(fullButtons) do
-		button:SetShown(not compact)
+	model = View.Panel(ns.db, ns.Now())
+	Draw(model)
+end
+
+-- On every tracked change: the window and the panel each gather a burst of
+-- them into one rebuild. Nothing while the panel is hidden.
+function UI.Refresh()
+	ns.Window.Refresh()
+	if pending or not frame or not frame:IsShown() then
+		return
 	end
-	sizeButton.text:SetText(compact and "More" or "Less")
-	local content = UI.Lines(ns.db, ns.Now())
-	for i = 1, MAX_LINES do
-		local row = content[i]
-		lines[i].left:SetText(row and row[1] or "")
-		for column = 1, 3 do
-			lines[i].cells[column]:SetText(row and row[column + 1] or "")
-		end
+	pending = true
+	ns.After(COALESCE, function()
+		pending = false
+		Redraw()
+	end)
+end
+
+-- Repaints the panel, the window and the settings in the chosen theme, each
+-- fading in over 0.3 s.
+function UI.ApplyTheme()
+	ns.Window.ApplyTheme()
+	ns.Settings.ApplyTheme()
+	if not frame then
+		return
 	end
-	frame:SetHeight(PAD * 3 + math.min(#content, MAX_LINES) * LINE + BUTTON_HEIGHT)
+	Paint()
+	ns.Window.Refresh()
+	Redraw()
+	if frame:IsShown() then
+		Anim.FadeIn(frame, 0.3, 0)
+	end
 end
 
 function UI.Show()
@@ -293,7 +1087,9 @@ function UI.Show()
 	end
 	ns.db.hud.shown = true
 	frame:Show()
-	UI.Refresh()
+	ApplyMouse()
+	ns.Window.Refresh()
+	Redraw()
 end
 
 function UI.Hide()
@@ -301,11 +1097,6 @@ function UI.Hide()
 	if frame then
 		frame:Hide()
 	end
-end
-
-function UI.SetCompact(compact)
-	ns.db.hud.compact = compact and true or false
-	UI.Show()
 end
 
 function UI.Toggle()

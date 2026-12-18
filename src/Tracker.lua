@@ -53,6 +53,9 @@ local function InMaraudon()
 	return false
 end
 
+-- Whether the player is in Maraudon now (the settings' "you're here").
+Tracker.InMaraudon = InMaraudon
+
 local function Announce(closed)
 	if not closed then
 		return
@@ -188,7 +191,6 @@ end
 -- the items it shows are that kind (not whatever else is looted in the same
 -- few seconds). Herbs are also taken by class, which has not been seen to
 -- misfire.
-local SKINNING, HERBALISM = 8613, 2366 -- any rank's name is the same
 local GATHER_WINDOW = 4                -- seconds after the cast its loot window opens in
 local GATHER_KEEP = 10                 -- seconds that window's items wait for their loot lines
 local gather = { at = 0, items = {} }
@@ -205,7 +207,13 @@ local function OnSpellcast(unit, _, spellID)
 		return
 	end
 	local name = SpellName(spellID)
-	local kind = name and ((name == SpellName(SKINNING) and "skin") or (name == SpellName(HERBALISM) and "herb"))
+	local kind
+	for _, entry in ipairs(Data.gathering) do
+		if name and name == SpellName(entry.spell) then
+			kind = entry.key
+			break
+		end
+	end
 	if not kind then
 		return
 	end
@@ -279,18 +287,28 @@ local function RecordItem(link, count, retried, source, gathering)
 		count = count,
 		value = type(price) == "number" and price or 0,
 		ah = Tracker.AuctionPrice(link, bindType),
+		bind = bindType,
 		kind = gathering or nil,
 		source = source,
 	}
-	Run.Loot(ns.db, ns.Now(), item)
+	local run = Run.Loot(ns.db, ns.Now(), item)
 	local worth = Run.Worth(item)
+	if run and ns.UI then
+		-- The bucket Run.Loot put it in: the gathering kind, else where it dropped.
+		-- Protected: a drawing error must not cost the sound or the junk check below.
+		ns.Protect(ns.UI.Gained, item.kind or item.source or "other", worth * count)
+		if item.quality >= Run.KEEP_QUALITY or worth * count >= Run.KEEP_WORTH then
+			ns.Protect(ns.UI.Drop, item, worth)
+		end
+	end
 	ns.Debug("loot", item.name, "x" .. count, ns.Coins(item.value * count), "ah", tostring(item.ah),
 		"class", tostring(classID), tostring(subclassID), "bind", tostring(bindType), tostring(item.kind), "from", source)
 	local note = worth > item.value and " at auction" or nil
-	ns.Sound.Drop(quality, worth * count, link, note)
+	if ns.Sound.Heard(item.source, item.kind) then
+		ns.Sound.Drop(quality, worth * count, link, note)
+	end
 	if item.quality == 0 then
 		ns.Junk.Note(item.id)
-		ns.Junk.Auto()
 	end
 	Changed()
 end
@@ -393,6 +411,9 @@ local function OnMoney()
 		if Run.Money(ns.db, ns.Now(), delta, atMerchant, split) then
 			ns.Debug(atMerchant and "merchant" or "coin", ns.Coins(delta), split
 				and ("boss " .. split.boss .. " mob " .. split.mob .. " other " .. split.other) or "")
+			if not atMerchant and delta > 0 and ns.UI then
+				ns.Protect(ns.UI.Gained, "coin", delta)
+			end
 			Changed()
 		end
 	end
@@ -409,10 +430,13 @@ function Tracker.NewSession()
 		ns.Print("No session is running. One starts with your next run.")
 		return
 	end
-	local s = ns.Stats.Compute(db, ns.Now(), db.session.id)
+	local s = ns.Stats.Compute(db, ns.Now(), db.session.id, { noLoot = true })
 	Run.EndSession(db, ns.Now())
-	ns.Print(string.format("Session ended: %s in %s, %s, %s an hour. Your next run starts a new one.",
-		ns.Count(s.runs, "run"), ns.Duration(s.elapsed), ns.Money(s.gold), s.perHour and ns.Money(s.perHour) or "-"))
+	-- Best of vendor and auction, as the screens show it; "est" when auction prices raised it.
+	local est = s.market > s.gold and " est" or ""
+	ns.Print(string.format("Session ended: %s in %s, %s%s, %s%s an hour. Your next run starts a new one.",
+		ns.Count(s.runs, "run"), ns.Duration(s.elapsed), ns.Money(s.market), est,
+		s.marketPerHour and ns.Money(s.marketPerHour) or "-", s.marketPerHour and est or ""))
 	-- Still inside: the rest of this instance is the new session's first run.
 	Tracker.CheckZone()
 end
@@ -500,7 +524,6 @@ function Tracker.Start()
 	end)
 	ns.On("PLAYER_REGEN_ENABLED", function()
 		Run.CombatEnd(ns.db, ns.Now())
-		ns.Junk.Auto()
 		Changed()
 	end)
 	ns.On("PLAYER_DEAD", function()

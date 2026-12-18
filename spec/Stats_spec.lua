@@ -30,6 +30,138 @@ describe("Stats", function()
 		assert.is_nil(s.bestClear)
 	end)
 
+	it("shares and each are of the best-of figure", function()
+		clear(T, 240, 5000)
+		local s = Stats.Compute(db, T + 300)
+		local byKey = {}
+		for _, row in ipairs(Stats.Rows(s.buckets, s.market, {})) do byKey[row.key] = row end
+		assert.equal(5000 / s.market, byKey.coin.share)
+		assert.equal(s.buckets.boss.market / s.buckets.boss.count, byKey.boss.each)
+	end)
+
+	it("best split ignores the run being compared", function()
+		clear(T, 240, 0)
+		Run.Enter(db, T + 600, "Me", false)
+		Run.BossKill(db, T + 640, GIZLOCK, "Tinkerer Gizlock", route)
+		assert.equal(50, Stats.BestAt(db, GIZLOCK, db.open.id))
+		assert.equal(40, Stats.BestAt(db, GIZLOCK))
+	end)
+
+	it("can skip the loot list and keep every gold figure", function()
+		clear(T, 240, 5000)
+		Run.Loot(db, T + 250, { id = 5, name = "Ore", quality = 1, count = 2, value = 100, ah = 1000, kind = "mine" })
+		local full, lean = Stats.Compute(db, T + 300), Stats.Compute(db, T + 300, nil, { noLoot = true })
+		assert.is_not_nil(next(full.loot))
+		assert.is_nil(next(lean.loot))
+		assert.equal(full.gold, lean.gold)
+		assert.equal(full.market, lean.market)
+		assert.equal(full.marketPerHour, lean.marketPerHour)
+	end)
+
+	it("records only count sessions of 30 minutes and 3 runs", function()
+		clear(T, 240, 900000)
+		local r = Stats.Records(db, T + 400)
+		assert.is_nil(r.bestSession)
+		assert.equal(1, r.lifetime.runs)
+		assert.equal(1, r.richestRun.runID)
+	end)
+
+	it("picks a session that meets both record thresholds", function()
+		clear(T, 240, 1000)
+		clear(T + 900, 240, 1000)
+		clear(T + 1800, 240, 1000)
+		local r = Stats.Records(db, T + 2100)
+		local elapsed = 2100 -- the live session runs on to `now`
+		assert.is_not_nil(r.bestSession)
+		assert.equal(3, r.lifetime.runs)
+		assert.equal(3 * 11000 / elapsed * 3600, r.bestSession.perHour)
+		assert.equal("Me", r.bestSession.char)
+		assert.equal(20, r.bestDrop.id)
+		assert.equal(3, r.bestDrop.times)
+		assert.equal(240, r.fastestClear.time)
+	end)
+
+	it("totals loot, falling back to notable items for old runs", function()
+		clear(T, 240, 0)
+		db.open.loot = nil -- the one run is still open: Leave does not close it
+		local s = Stats.Compute(db, T + 300)
+		assert.equal(1, s.loot[20].n)
+		assert.equal(10000, s.loot[20].w)
+	end)
+
+	it("sums loot over runs and groups it by profession", function()
+		clear(T, 240, 0)
+		clear(T + 600, 200, 0)
+		db.runs[1].loot[20].k = "skin"
+		local s = Stats.Compute(db, T + 900)
+		assert.equal(2, s.loot[20].n)
+		assert.equal(2 * s.loot[20].w, s.loot[20].wt)
+		assert.is_true(s.lootByKind.skin[20])
+		assert.is_nil(s.lootByKind.herb[20])
+	end)
+
+	it("counts what older runs gathered, without a value, merged by name", function()
+		Run.Enter(db, T, "Me", false)
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		Run.Money(db, T + 50, 100, false) -- an empty run is not kept
+		Run.Finish(db, T + 100)
+		Run.Enter(db, T + 600, "Me", false)
+		Run.Loot(db, T + 610, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 150, kind = "skin" })
+		local new = db.open.loot[4304].wt
+		db.runs[1].loot = nil -- saved before loot was kept
+		local s = Stats.Compute(db, T + 700)
+		local found
+		for key, entry in pairs(s.loot) do
+			if entry.name == "Thick Leather" then
+				assert.is_nil(found, "one entry per name")
+				found = key
+			end
+		end
+		assert.equal(4304, found)
+		assert.equal(7, s.loot[4304].n)
+		assert.equal(new, s.loot[4304].wt)
+		assert.is_true(s.lootByKind.skin[4304])
+	end)
+
+	it("keeps priced items of the same name apart by id", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Loot(db, T + 1, { id = 1, name = "Twin", quality = 2, count = 1, value = 100 })
+		Run.Loot(db, T + 2, { id = 2, name = "Twin", quality = 3, count = 2, value = 900 })
+		local s = Stats.Compute(db, T + 10)
+		assert.equal(1, s.loot[1].n)
+		assert.equal(100, s.loot[1].v)
+		assert.equal(2, s.loot[1].q)
+		assert.equal(2, s.loot[2].n)
+		assert.equal(900, s.loot[2].w)
+	end)
+
+	it("has no best drop when the only loot is older runs' gathering", function()
+		Run.Enter(db, T, "Me", false)
+		Run.Money(db, T + 5, 100, false)
+		db.open.gather = { herb = { Peacebloom = 5 } }
+		db.open.loot = nil
+		assert.is_nil(Stats.Records(db, T + 10).bestDrop)
+	end)
+
+	it("counts a drop's runs under its merged entry", function()
+		Run.Enter(db, T, "Me", false)
+		db.open.gather = { skin = { ["Thick Leather"] = 4 } }
+		Run.Money(db, T + 50, 100, false)
+		Run.Finish(db, T + 100)
+		db.runs[1].loot = nil
+		Run.Enter(db, T + 600, "Me", false)
+		Run.Loot(db, T + 610, { id = 4304, name = "Thick Leather", quality = 1, count = 3, value = 150, ah = 9000 })
+		local r = Stats.Records(db, T + 700)
+		assert.equal(4304, r.bestDrop.id)
+		assert.equal(2, r.bestDrop.times)
+	end)
+
+	it("is empty, not nil, with no runs", function()
+		local r = Stats.Records(db, T)
+		assert.equal(0, r.lifetime.runs)
+		assert.is_nil(r.fastestClear)
+	end)
+
 	it("totals runs, the open one included", function()
 		clear(T, 240, 5000)
 		clear(T + 600, 200, 7000)
@@ -152,7 +284,7 @@ describe("Stats", function()
 			sourced()
 			local b = Stats.RunBuckets(db.open)
 			assert.same({ vendor = 20000, market = 20000, count = 1 }, b.boss)
-			assert.same({ vendor = 3000, market = 50000, count = 2 }, b.mob)
+			assert.same({ vendor = 3000, market = 47500, count = 2 }, b.mob)
 			assert.same({ vendor = 1000, market = 1000, count = 1 }, b.skin)
 			assert.same({ vendor = 5000, market = 5000, count = 0 }, b.coin)
 			assert.same({ vendor = 1000, market = 1000, count = 0 }, b.other)
@@ -178,6 +310,33 @@ describe("Stats", function()
 			assert.same({ "boss", "mob", "skin", "coin", "other" }, keys)
 		end)
 
+		it("shows a mine row only when it is used or known", function()
+			Run.Enter(db, T, "Me", false)
+			local function keys(known)
+				local out = {}
+				for _, row in ipairs(Stats.Rows(Stats.RunBuckets(db.open), 0, known)) do
+					out[#out + 1] = row.key
+				end
+				return out
+			end
+			assert.same({ "boss", "mob", "coin" }, keys(nil))
+			assert.same({ "boss", "mob", "mine", "coin" }, keys({ mine = true }))
+			Run.Gathered(db, T + 1, "mine")
+			assert.same({ "boss", "mob", "mine", "coin" }, keys(nil))
+		end)
+
+		it("loads a run saved before mining existed", function()
+			local old = { id = 1, session = 1, startAt = T, endAt = T + 60, kills = {}, coin = 0, itemValue = 50,
+				vendored = 0, spent = 0, itemCount = 1, quality = {}, items = {}, trash = {}, trashTotal = 0,
+				pulls = 0, combat = 0, deaths = 0, casts = { skin = 1, herb = 0 }, gather = { herb = {}, skin = {} },
+				by = { skin = { coin = 0, items = 50, market = 50, count = 1 } } }
+			db.runs = { old }
+			local s = Stats.Compute(db, T + 100)
+			assert.equal(0, s.casts.mine)
+			assert.equal(0, s.buckets.mine.vendor)
+			assert.equal(50, s.buckets.skin.vendor)
+		end)
+
 		it("shows a known profession before anything is gathered, and hides an empty Other", function()
 			Run.Enter(db, T, "Me", false)
 			local keys = {}
@@ -189,8 +348,8 @@ describe("Stats", function()
 
 		it("gives each row its share of the vendor gold", function()
 			sourced()
-			local rows = Stats.Rows(Stats.RunBuckets(db.open), Run.Gold(db.open), nil)
-			assert.equal(20000 / 30000, rows[1].share)
+			local rows = Stats.Rows(Stats.RunBuckets(db.open), Run.Market(db.open), nil)
+			assert.equal(rows[1].market / Run.Market(db.open), rows[1].share)
 		end)
 
 		it("puts a run saved before sources existed under raw gold and other", function()
@@ -206,7 +365,7 @@ describe("Stats", function()
 			sourced()
 			local s = Stats.Compute(db, T + 100)
 			assert.equal(20000, s.buckets.boss.vendor)
-			assert.equal(50000, s.buckets.mob.market)
+			assert.equal(47500, s.buckets.mob.market)
 			assert.equal(1, s.splitRuns)
 		end)
 	end)
