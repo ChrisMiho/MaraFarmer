@@ -61,19 +61,29 @@ the glance panel they keep on screen while they farm.
    hover guide line, ring and tooltip.
 7. **The glance panel gets a smaller, simpler version** under the source bar, which
    the player can fold away.
+8. **The panel shows the last 12 runs** by default (picked after comparing 5, 8, 10,
+   12, 15 and 24 side by side in `.superpowers/mockups/mini-graph-experiment.html`).
+   **A small button on the panel flips it to the whole session and back**, so the
+   player never has to open the window for it.
+9. **The panel's dashed line is this session's average**, so the player can see
+   whether the current run is good or bad for tonight. Overview keeps the all-time
+   average.
 
 ## My calls (the user can overturn any)
 
-- **Luck spike:** a point worth at least 1.5× the all-time average gets a gold point,
+- **Luck spike:** a point worth at least 1.5× the average its graph shows (all-time on
+  Overview, this session's on the panel) gets a gold point,
   a glow and a bold label. All 14 saved runs have several blue drops, so marking "a
   notable drop" would mark every point.
 - **Epic:** a point whose runs looted an epic (quality 4 or better) gets a purple ★
   and a purple label. This is where the Blade will show up.
-- **Spikes wait for an average:** no spike markers until at least 3 runs are closed.
-  Before then, the average means too little.
-- **The average** is the mean `Run.Market` of all closed runs, across every session.
-  The open run is left out so the line doesn't move while you loot. It's the same line
-  in every view.
+- **Spikes wait for an average:** no spike markers until the average they're measured
+  against holds at least 3 closed runs. Before then it means too little.
+- **The average** is the mean `Run.Market` of closed runs. On Overview that is every
+  closed run across every session, the same line in every view. On the panel it is the
+  closed runs of the session the panel counts (`View.DefaultSession`). The open run is
+  left out of both, so the line doesn't move while you loot. With no closed run to
+  average, no line is drawn.
 - **Grouping ladder** (at most `MAX_POINTS = 20` points): use the finest grouping that
   fits.
   - One session: run, then clock hour.
@@ -86,6 +96,11 @@ the glance panel they keep on screen while they farm.
 - **Scale:** from the lowest to the highest of the points and the average, with 12% of
   that range added above and below, never below 0. Two gridlines are labelled in whole
   gold. With a single point, it sits in the middle.
+- **Big runs poke out the top (both graphs).** The experiment showed that one huge run
+  (an epic) squashes every other point flat. So the top of the scale is capped at the
+  larger of 1.6× the 75th-percentile point and 1.3× the average. A point above the cap
+  is drawn at the top edge with a small ▲ in its marker colour. Its label and tooltip
+  give its real gold. Nothing is capped when no point is above the cap.
 - **Too few runs:** with no runs, Overview shows nothing new (it is already empty).
   With 1 point, Overview shows that point and the average line. The panel strip stays
   hidden until there are 2 points.
@@ -106,10 +121,18 @@ the glance panel they keep on screen while they farm.
     `run.loot` (by `wt`), or from `run.items` for runs saved before `loot` existed.
   - The panel's tooltip is shorter: the run, its gold and vs-average, and its single
     best drop.
-- **The panel always plots single runs:** the last 20 runs of the session it counts
-  (`View.DefaultSession`), never grouped. While farming, each run is the story. Long
-  spans belong to Overview. So the panel has no group tooltip, and "2 points" means 2
-  runs.
+- **The panel always plots single runs, never grouped:** the last 12 runs of the
+  session it counts (`View.DefaultSession`), or every run of it when switched. While
+  farming, each run is the story, and long spans belong to Overview. So the panel has no
+  group tooltip, and "2 points" means 2 runs.
+- **The switch:** a small text button in the strip's top-left corner, reading
+  "LAST 12" or "SESSION" in muted text (theme text on hover, with a tooltip "Show the
+  whole session" / "Show the last 12 runs"). A click flips it and replays the draw-in.
+  It is saved as `db.hud.graphAll` (default `false`). It is hidden when the session has
+  12 runs or fewer, since both views would be the same.
+- **Crowding:** when the panel shows more than 12 points, the ordinary point dots are
+  left out. Spikes, the epic ★ and the pulsing open run stay marked, and hover still
+  works for every run.
 - **The strip shows in both panel states.** A run stays open after it is cleared,
   until the next one starts, so a new point appears when the player walks back in: the
   run just finished turns solid and a new hollow, pulsing point is added. When no run
@@ -178,6 +201,9 @@ the glance panel they keep on screen while they farm.
 ## Testing
 
 Busted specs for `src/Graph.lua`:
+- the panel's last-12 window and whole-session mode, and the session average;
+- the top cap: points above it are flagged and keep their real value, and there's no
+  cap without an outlier;
 - the grouping ladder at each step, for one session and for all time;
 - group averages, and that the open run counts in its group and is flagged;
 - the average leaves out the open run;
@@ -190,8 +216,8 @@ Busted specs for `src/Graph.lua`:
 
 The drawing, hover, fold and animation are proven only in game. After installing, the
 user should open Overview on a session and on All time, hover a few points, watch the
-panel's strip get a new point when a run closes, fold and unfold it, and `/reload`
-to check the fold is remembered.
+panel's strip get a new point when a run closes, flip LAST 12 / SESSION, fold and
+unfold it, and `/reload` to check both are remembered.
 
 ## Changelog
 
