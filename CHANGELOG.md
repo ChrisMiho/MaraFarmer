@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Each session starts with a kickoff: a session ribbon, last session's rate in place of -100%, and last session's graph as a ghost.
 - Ribbons across the panel for a richest run (Settings > Ribbons turns them off).
 - Each run gets a moment when its bosses are looted: over average, session best (a star that stays on the graph), or richest run.
 - A card for each boss's loot under the panel: highlighted items, valuable whites, the rest folded into one line, and coin; how long it stays and the row threshold are in Settings.

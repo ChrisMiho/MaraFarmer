@@ -24,6 +24,13 @@ local _, ns = ...
 -- in a loot window and fills as its items and coin arrive (src/Card.lua sorts the rows);
 -- a line along its bottom drains over db.hud.cardTime, hovering holds it, then it fades
 -- and the stack closes up. Both obey the "Drop cards" switch (db.hud.toasts).
+-- A session's first run opens with a kickoff (View.Kickoff) until it lands: a "SESSION n ·
+-- DUNGEON" ribbon on walking in (once a session: db.session.kicked), last session's rate,
+-- muted, in place of the rate and its percentage, and "waiting for first loot" with a
+-- slow shimmer in place of the run's gold until the first loot. While the run is the
+-- session's only one the strip shows last session's graph as a ghost under the live tip
+-- (src/Chart.lua), which fades once the session has two points; no ghost and no strip
+-- on a first session ever.
 -- Ribbons (UI.Ribbon, queued by src/Ribbon.lua) are a band across the rate and run lines
 -- for a rare moment, opened and faded from the once-a-second tick; "Ribbons" switch
 -- (db.hud.ribbons).
@@ -59,6 +66,8 @@ local TWEEN, TOAST_TIME = 0.45, 4
 local CARD_GAP, CARD_HEAD, CARD_ROW, CARD_LINE = 6, 22, 16, 2 -- boss card: gap, header, row, drain line
 local ROW_SLIDE, ROW_STAGGER, ROW_DX = 0.3, 0.38, 10 -- a row slides in from ROW_DX px right
 local RIBBON, RIBBON_IN = 30, 0.25                 -- a ribbon: height, and seconds it takes to open
+local KICKOFF_HOLD = 3.2                              -- seconds the session's kickoff ribbon holds
+local WAIT_WIDTH, SHIMMER, SHIMMER_REST = 130, 1.6, 0.8 -- "waiting for first loot": px, sweep and pause s
 local CARD_FADE = 0.4                                 -- seconds a card takes to fade out
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
 local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
@@ -581,6 +590,57 @@ local function BuildRate(body)
 	w.arrow = body:CreateTexture(nil, "OVERLAY")
 	w.arrow:SetSize(12, 12)
 	w.arrow:SetPoint("RIGHT", w.delta, "LEFT", -1, 0)
+	-- The kickoff's "last session ..." in the rate's place.
+	w.kick = Text(body, 12)
+	w.kick:SetPoint("TOPLEFT", body, "TOPLEFT", PAD, -13)
+	w.kick:Hide()
+end
+
+-- "waiting for first loot" in the run's gold place, a light sweeping across it on a
+-- loop (an animation group: nothing runs while it is hidden).
+local function BuildWaiting(run)
+	local box = CreateFrame("Frame", nil, run)
+	box:SetSize(WAIT_WIDTH, 16)
+	box:SetPoint("LEFT", w.runLabel, "RIGHT", 4, 0)
+	pcall(box.SetClipsChildren, box, true)
+	box.text = Text(box, 11)
+	box.text:SetPoint("LEFT", box, "LEFT", 0, 0)
+	box.text:SetText("waiting for first loot")
+	box.shine = Shine(box, 40, 16, 0.35)
+	box.shine:SetPoint("RIGHT", box, "LEFT")
+	local ok, ag = pcall(function()
+		local g = box.shine:CreateAnimationGroup()
+		local move = g:CreateAnimation("Translation")
+		move:SetOffset(WAIT_WIDTH + 40, 0)
+		move:SetDuration(SHIMMER)
+		move:SetSmoothing("IN_OUT")
+		move:SetOrder(1)
+		local rest = g:CreateAnimation("Translation")
+		rest:SetOffset(0, 0)
+		rest:SetDuration(SHIMMER_REST)
+		rest:SetOrder(2)
+		g:SetLooping("REPEAT")
+		return g
+	end)
+	box.anim = ok and ag or nil
+	box:Hide()
+	w.waiting = box
+end
+
+-- Shows or hides the waiting line; its shimmer only with motion allowed.
+local function ShowWaiting(on)
+	local box = w.waiting
+	box:SetShown(on)
+	local shimmer = on and not Anim.Reduced() and box.anim ~= nil
+	if shimmer and not box.anim:IsPlaying() then
+		box.shine:Show()
+		box.anim:Play()
+	elseif not shimmer then
+		if box.anim and box.anim:IsPlaying() then
+			box.anim:Stop()
+		end
+		box.shine:Hide()
+	end
 end
 
 local function BuildRun(body)
@@ -604,6 +664,7 @@ local function BuildRun(body)
 	w.splitFlash:SetPoint("TOPLEFT", w.split, "TOPLEFT", -4, 2)
 	w.splitFlash:SetPoint("BOTTOMRIGHT", w.split, "BOTTOMRIGHT", 4, -2)
 	w.splitFlash:SetAlpha(0)
+	BuildWaiting(run)
 
 	-- Line 4: the source bar, its shine and the legend.
 	local bar = CreateFrame("Frame", nil, body)
@@ -959,6 +1020,8 @@ local function Paint()
 	Ink(w.runLabel, theme.muted)
 	Ink(w.runGold, theme.text)
 	Ink(w.est, theme.muted)
+	Ink(w.kick, theme.muted)
+	Ink(w.waiting.text, theme.muted)
 	Ink(w.split, theme.text)
 	Fill(w.graphRule, theme.accent, 0.2)
 	Fill(w.fold.rule, theme.accent, 0.2)
@@ -1081,7 +1144,8 @@ end
 -- more) and then the fold tab. Returns the height the two add to the panel.
 local function DrawGraph()
 	local g, on = graph, ns.db.hud.graph
-	local shown = on and g and not g.empty and #g.points >= 2 or false
+	-- A session's first run shows with last session's ghost under it.
+	local shown = on and g and not g.empty and (#g.points >= 2 or g.ghost ~= nil) or false
 	if shown then
 		-- The newest point's key too: in LAST 12 the count stays 12 as runs come in.
 		local key = tostring(g.points[#g.points].key) .. ":" .. #g.points .. ":" .. tostring(ns.db.hud.graphAll)
@@ -1190,7 +1254,17 @@ local function Draw(p, now)
 		return
 	end
 	w.body:Show()
-	CountUp(w.rate, "rate", p.perHourValue)
+	local k = p.kickoff
+	w.rate:SetShown(not k)
+	w.per:SetShown(not k)
+	w.kick:SetShown(k ~= nil)
+	if k then
+		w.kick:SetText(k.ghost and ("last session " .. k.last) or k.last)
+		-- The live rate counts up from nothing when it takes over.
+		last.rate = 0
+	else
+		CountUp(w.rate, "rate", p.perHourValue)
+	end
 	if p.delta and p.delta.flat then
 		w.delta:SetText(p.delta.pct .. " vs avg")
 		Ink(w.delta, theme.text)
@@ -1238,7 +1312,11 @@ local function Draw(p, now)
 		SetTick(p.cleared)
 	end
 	CountUp(w.runGold, "run", p.runValue)
-	w.est:SetShown(p.est)
+	-- The kickoff's first run reads "waiting for first loot" until its first loot.
+	local waiting = k ~= nil and not (graph and graph.live and graph.live.started)
+	ShowWaiting(waiting)
+	w.runGold:SetShown(not waiting)
+	w.est:SetShown(p.est and not waiting)
 	DrawSplit(p)
 	DrawBar(p.bar or {})
 	w.body:SetHeight(BODY_FULL)
@@ -1922,6 +2000,18 @@ local LANDING_TEXT = {
 	[3] = function(m) return "Richest run " .. Money(m.value) end,
 }
 
+-- The session's kickoff ribbon, once a session (saved, so a reload never replays it),
+-- when the player is in the instance for the session's first run.
+local function CheckKickoff(k)
+	local db = ns.db
+	if not k or not db.session or db.session.kicked or not (db.open and db.open.inside) then
+		return
+	end
+	db.session.kicked = true
+	ns.Debug("session", db.session.id, "kickoff")
+	UI.Ribbon({ text = k.title, hold = KICKOFF_HOLD })
+end
+
 -- Plays a landing moment on the graph strip (when it shows).
 local function PlayLanding(moment)
 	if w.chart and w.graph and w.graph:IsShown() then
@@ -1944,7 +2034,11 @@ local function Rebuild(now)
 	-- With no run open, the cap shown is the logged-in character's.
 	model = View.Panel(ns.db, now, ns.Call(UnitName, "player"))
 	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
+	if model.ghost and not graph.empty then
+		graph.ghost = model.ghost
+	end
 	Draw(model, now)
+	CheckKickoff(model.kickoff)
 	if landing then
 		PlayLanding(landing)
 	end

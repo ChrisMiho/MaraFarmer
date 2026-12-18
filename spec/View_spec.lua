@@ -92,6 +92,7 @@ describe("View", function()
 	it("compares the session's rate with all time", function()
 		clear(T, 240, 5000)
 		clear(T + 270 + Run.SESSION_GAP + 100, 200, 50000)
+		db.open.landed = 0 -- before its first run lands a session shows the kickoff
 		local p = View.Panel(db, T + 270 + Run.SESSION_GAP + 400)
 		assert.is_table(p.delta)
 		assert.is_true(p.delta.up)
@@ -109,12 +110,90 @@ describe("View", function()
 		clear(T, 240, 5000)
 		local later = T + 270 + Run.SESSION_GAP + 100
 		clear(later, 240, 5000)
+		db.open.landed = 0
 		-- The live session runs 2 s past the first one's length: -0.4%, shown as 0%.
 		local d = View.Panel(db, later + 272).delta
 		assert.is_table(d)
 		assert.is_true(d.flat)
 		assert.is_falsy(d.up)
 		assert.equal("0%", d.pct)
+	end)
+
+	describe("session kickoff", function()
+		local DOT = " \194\183 "
+		local LATER = T + 700 + Run.SESSION_GAP + 100
+
+		-- Session 1: two runs. Session 2: its first run, just walked in.
+		local function twoSessions()
+			clear(T, 240, 5000)
+			clear(T + 400, 240, 7000)
+			Run.Enter(db, LATER, "Me", false)
+		end
+
+		it("names the session and the dungeon, with last session's rate and graph", function()
+			twoSessions()
+			local k = View.Kickoff(db, LATER + 10)
+			assert.equal("SESSION 2" .. DOT .. "MARAUDON", k.title)
+			local s = ns.Stats.Compute(db, LATER + 10, 1, { noLoot = true })
+			assert.equal(ns.Gold(s.marketPerHour, { colour = true }) .. "/hr" .. DOT .. "2 runs", k.last)
+			assert.equal(2, #k.ghost.points)
+			assert.equal(Run.Market(db.runs[1]), k.ghost.points[1].value)
+			assert.is_number(k.ghost.lo)
+			assert.is_number(k.ghost.hi)
+		end)
+
+		it("says first session, with no ghost, the first time ever", function()
+			Run.Enter(db, T, "Me", false)
+			local k = View.Kickoff(db, T + 10)
+			assert.equal("SESSION 1" .. DOT .. "MARAUDON", k.title)
+			assert.equal("first session", k.last)
+			assert.is_nil(k.ghost)
+		end)
+
+		it("takes the previous session in any dungeon, and the current one's name", function()
+			clear(T, 240, 5000)
+			Run.Enter(db, LATER, "Me", false, "zf")
+			local k = View.Kickoff(db, LATER + 10)
+			assert.equal("SESSION 2" .. DOT .. "ZUL'FARRAK", k.title)
+			assert.equal(1, #k.ghost.points)
+		end)
+
+		it("numbers sessions by when they started", function()
+			twoSessions()
+			Run.Money(db, LATER + 20, 3000, false) -- a run with nothing in it is dropped
+			Run.Leave(db, LATER + 30)
+			Run.Enter(db, LATER + 400 + Run.SESSION_GAP, "Me", false)
+			assert.equal("SESSION 3" .. DOT .. "MARAUDON", View.Kickoff(db, LATER + 500 + Run.SESSION_GAP).title)
+		end)
+
+		it("is nil with no run open", function()
+			clear(T, 240, 5000)
+			Run.Finish(db, T + 300)
+			assert.is_nil(View.Kickoff(db, T + 400))
+		end)
+
+		it("stands in for the rate and its change until the first run lands", function()
+			twoSessions()
+			local p = View.Panel(db, LATER + 10)
+			assert.equal("SESSION 2" .. DOT .. "MARAUDON", p.kickoff.title)
+			assert.is_nil(p.delta)
+			assert.equal(2, #p.ghost.points)
+			db.open.landed = 0
+			p = View.Panel(db, LATER + 10)
+			assert.is_nil(p.kickoff)
+			assert.is_table(p.delta)
+			-- The ghost stays until the session's own graph has two points.
+			assert.equal(2, #p.ghost.points)
+		end)
+
+		it("is over once the session has a closed run", function()
+			twoSessions()
+			Run.Money(db, LATER + 20, 3000, false)
+			Run.Enter(db, LATER + 300, "Me", false, "zf")
+			local p = View.Panel(db, LATER + 310)
+			assert.is_nil(p.kickoff)
+			assert.is_nil(p.ghost)
+		end)
 	end)
 
 	it("titles the panel with the run number alone", function()

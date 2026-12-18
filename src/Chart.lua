@@ -29,6 +29,14 @@ local _, ns = ...
 -- drops its OnUpdate as soon as nothing moves. A reveal snaps them and shows the live
 -- layer when it reaches the last closed point. The full style has no live layer.
 --
+-- A session's first run has no point before it, so on its own it would show no strip.
+-- Then the panel passes the previous session's graph as g.ghost: the mini style draws
+-- it as a faint dashed line labelled "last session" (self.ghost, a third set of pools
+-- on the same frame, under the curve), widens the plot's range to cover both, and
+-- puts the open run's tip at the right edge, its span climbing from the bottom-left
+-- corner. When a draw comes without a ghost the ticker fades the old one out over
+-- GHOST_FADE seconds (with reduce motion it goes at once).
+--
 -- When the open run lands (src/Landing.lua) the same ticker plays its moment at the
 -- tip (Chart:Land): a gold ring for over average, a star burst with rays for session
 -- best and richest run, and a tag for every tier. The session's richest run keeps a
@@ -61,6 +69,8 @@ local WHITE = { 1, 1, 1 }
 local COLOUR = { colour = true } -- ns.Gold: coloured g / s / c, as View's money
 local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
 local BEST_ARM = 7       -- px, the session-best sparkle's long arm (mini)
+local GHOST_ALPHA = 0.35 -- the "last session" ghost line (mini)
+local GHOST_FADE = 0.8   -- seconds the ghost takes to fade once the session has its own graph
 
 local function Kit()
 	return ns.UI.Kit -- UI.lua loads after this file
@@ -447,6 +457,18 @@ function Chart:Draw(g, width, height, animate)
 	end
 	self.g, self.theme, self.width, self.height = g, CurrentTheme(), width, height
 	self.frame:SetSize(width, height)
+	if self.style == "mini" and g.ghost then
+		-- One scale for the ghost and the session's own points (idempotent: a redraw of
+		-- the same model widens nothing further).
+		g.lo, g.hi = math.min(g.lo, g.ghost.lo), math.max(g.hi, g.ghost.hi)
+		self.ghostOn, self.ghostFade = true, nil
+	elseif self.ghostOn and not self.ghostFade then
+		if Anim.Reduced() then
+			self:ClearGhost()
+		else
+			self.ghostFade = 0
+		end
+	end
 	local reveal = not Anim.Reduced() and (animate or carry)
 	self:Track(g, reveal)
 	self:Layout()
@@ -489,7 +511,8 @@ function Chart:Layout()
 	end
 	local xy = {}
 	for i, p in ipairs(points) do
-		local x = n == 1 and s.L + plotW / 2 or s.L + (i - 1) * plotW / (n - 1)
+		-- A lone live tip (the kickoff) sits where the newest point always does.
+		local x = n == 1 and s.L + plotW * (live and 1 or 0.5) or s.L + (i - 1) * plotW / (n - 1)
 		xy[i] = { x, p.over and s.T or y(p.value) }
 	end
 	if live then
@@ -510,11 +533,16 @@ function Chart:Layout()
 	if full then
 		self:Grid(g, y, width, base, xy, theme)
 	end
-	local curve = Graph.Smooth(pts, STEPS)
-	self:Areas(curve, xy[1][1], xy[closed][1], base, ay, theme, depth)
-	for i = 1, #curve - 1 do
-		self:Segment(curve[i], curve[i + 1], s.glow, theme.accent, 0.35, 1)
-		self:Segment(curve[i], curve[i + 1], s.line, theme.accent, 1, 2)
+	if not full and g.ghost then
+		self:DrawGhost(g.ghost, y, plotW)
+	end
+	if closed >= 1 then
+		local curve = Graph.Smooth(pts, STEPS)
+		self:Areas(curve, xy[1][1], xy[closed][1], base, ay, theme, depth)
+		for i = 1, #curve - 1 do
+			self:Segment(curve[i], curve[i + 1], s.glow, theme.accent, 0.35, 1)
+			self:Segment(curve[i], curve[i + 1], s.line, theme.accent, 1, 2)
+		end
 	end
 	if ay then
 		self:Average(ay, s.L, full and width - s.R or xy[n][1], full, theme)
@@ -602,7 +630,7 @@ local RAYS, RAY_REACH, RAY_REACH_RICHEST = 8, 18, 26  -- a burst's rays and how 
 -- run) puts them straight on their targets, as does reduce motion.
 function Chart:Track(g, snap)
 	local n, live = #g.points, self.style == "mini" and g.live or nil
-	if live and (n < 2 or not g.points[n].open) then
+	if live and ((n < 2 and not g.ghost) or not g.points[n].open) then
 		live = nil
 	end
 	self.live = live
@@ -636,8 +664,8 @@ function Chart:CheckCross()
 	return true
 end
 
--- A dashed straight line from a to b (the faint start).
-function Chart:Dashed(a, b, thickness, c, alpha)
+-- A dashed straight line from a to b (the faint start). `sub` defaults to 2.
+function Chart:Dashed(a, b, thickness, c, alpha, sub)
 	local dx, dy = b[1] - a[1], b[2] - a[2]
 	local length = math.sqrt(dx * dx + dy * dy)
 	if length < 0.5 then
@@ -647,8 +675,85 @@ function Chart:Dashed(a, b, thickness, c, alpha)
 	local d = 0
 	while d < length do
 		local e = math.min(d + DASH, length)
-		self:Segment({ a[1] + ux * d, a[2] + uy * d }, { a[1] + ux * e, a[2] + uy * e }, thickness, c, alpha, 2)
+		self:Segment({ a[1] + ux * d, a[2] + uy * d }, { a[1] + ux * e, a[2] + uy * e }, thickness, c, alpha, sub or 2)
 		d = e + GAP
+	end
+end
+
+-- Dashes along a polyline (a smoothed curve), the pattern running on across its
+-- vertices so short pieces still read as one dashed line.
+function Chart:DashedPath(pts, thickness, c, alpha, sub)
+	local on, left = true, DASH -- drawing or not, and px left of this dash or gap
+	for i = 1, #pts - 1 do
+		local a, b = pts[i], pts[i + 1]
+		local dx, dy = b[1] - a[1], b[2] - a[2]
+		local length = math.sqrt(dx * dx + dy * dy)
+		local ux, uy = length > 0 and dx / length or 0, length > 0 and dy / length or 0
+		local d = 0
+		while d < length do
+			local e = math.min(d + left, length)
+			if on then
+				self:Segment({ a[1] + ux * d, a[2] + uy * d }, { a[1] + ux * e, a[2] + uy * e }, thickness, c, alpha, sub)
+			end
+			left = left - (e - d)
+			d = e
+			if left <= 0 then
+				on = not on
+				left = on and DASH or GAP
+			end
+		end
+	end
+end
+
+--------------------------------------------------------------------------
+-- The ghost (mini style, a session's first run)
+--------------------------------------------------------------------------
+
+-- The previous session's runs as a faint dashed line across the plot, on y (the
+-- plot's scale), under the curve, labelled "last session". A lone run is a level line.
+function Chart:DrawGhost(ghost, y, plotW)
+	local gh, s, theme = self.ghost, self.s, self.theme
+	Kit().PoolBegin(gh)
+	gh.reveal = {}
+	local pts, m = {}, #ghost.points
+	for i, p in ipairs(ghost.points) do
+		pts[i] = { m == 1 and s.L or s.L + (i - 1) * plotW / (m - 1), y(p.value) }
+	end
+	if m == 1 then
+		pts[2] = { s.L + plotW, pts[1][2] }
+	end
+	gh:DashedPath(m == 1 and pts or Graph.Smooth(pts, STEPS), s.line, Light(theme.accent), GHOST_ALPHA, 0)
+	gh:Label("last session", s.L, 1, 8, theme.muted, "TOPLEFT")
+	Kit().PoolFinish(gh)
+	self:GhostAlpha(1)
+end
+
+-- Every region of the ghost at `alpha` (its own colours' alpha times this).
+function Chart:GhostAlpha(alpha)
+	for _, pool in pairs(self.ghost.pools) do
+		for i = 1, pool.used do
+			pool.items[i]:SetAlpha(alpha)
+		end
+	end
+end
+
+function Chart:ClearGhost()
+	Kit().PoolBegin(self.ghost)
+	Kit().PoolFinish(self.ghost)
+	self.ghostOn, self.ghostFade = nil, nil
+end
+
+-- One frame of the ghost's fade-out; gone at GHOST_FADE.
+function Chart:StepGhost(dt)
+	if not self.ghostFade then
+		return
+	end
+	self.ghostFade = self.ghostFade + dt
+	local alpha = 1 - self.ghostFade / GHOST_FADE
+	if alpha <= 0 then
+		self:ClearGhost()
+	else
+		self:GhostAlpha(alpha)
 	end
 end
 
@@ -663,7 +768,8 @@ function Chart:DrawLive(register)
 	if live and P and self.xy then
 		local g, s, theme = self.g, self.s, self.theme
 		local n = #self.xy
-		local p, a = g.points[n], self.xy[n - 1]
+		-- A lone tip (the kickoff) climbs from the plot's bottom-left corner.
+		local p, a = g.points[n], self.xy[n - 1] or { s.L, P.base }
 		local b = { self.xy[n][1], P.y(self.tip) }
 		self.xy[n] = b
 		if live.started then
@@ -1023,7 +1129,7 @@ function Chart:Busy()
 		and (self.tip ~= live.value or self.vel ~= 0 or self.lo ~= g.lo or self.hi ~= g.hi) then
 		return true
 	end
-	if self.glintT or self.land then
+	if self.glintT or self.land or self.ghostFade then
 		return true
 	end
 	for _, spark in ipairs(self.sparks) do
@@ -1055,6 +1161,7 @@ function Chart:Tick(dt)
 		end
 	end
 	self:StepFx(dt)
+	self:StepGhost(dt)
 	if not self:Busy() then
 		self:Sleep()
 	end
@@ -1182,6 +1289,7 @@ function Chart:Clear()
 	Kit().PoolFinish(self)
 	self.g, self.xy, self.money, self.hits = nil, nil, {}, {}
 	self.live, self.plot, self.liveRun, self.glintT = nil, nil, nil, nil
+	self:ClearGhost()
 	self:DrawLive()
 	self:StopFx()
 	self:Sleep()
@@ -1205,6 +1313,8 @@ function Chart.New(parent, style)
 	-- The live run's regions, pooled apart from the base draw so a frame of the
 	-- spring re-lays only them. It shares the frame and the Chart methods.
 	chart.layer = setmetatable({ style = style, s = chart.s, pools = {}, reveal = {}, frame = chart.frame }, Chart)
+	-- The ghost of the previous session (mini), likewise apart so it can fade alone.
+	chart.ghost = setmetatable({ style = style, s = chart.s, pools = {}, reveal = {}, frame = chart.frame }, Chart)
 	-- Drives the live tip, the rescale, the glint, sparks and tags; its OnUpdate is
 	-- set only while one of them moves (Wake / Sleep).
 	chart.ticker = CreateFrame("Frame", nil, chart.frame)

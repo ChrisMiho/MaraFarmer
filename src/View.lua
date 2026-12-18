@@ -254,6 +254,50 @@ local function PanelChar(db, char)
 	return runs[#runs] and runs[#runs].char
 end
 
+local DOT = " \194\183 " -- a middle dot between spaces (UTF-8), as the ribbons use
+
+-- The session kickoff for the open run's session, or nil with no run open:
+-- { title = "SESSION 14 · MARAUDON" (the session's place among all sessions by when
+-- they started, and the open run's dungeon), last = the previous session's rate (as
+-- the panel shows it) and run count, or "first session" with none before it, ghost =
+-- that session's panel graph (Graph.Points, panel), or nil }. "Previous" is by start
+-- time, in any dungeon.
+function View.Kickoff(db, now)
+	local run = db.open
+	if not run then
+		return nil
+	end
+	local starts, ids = {}, {}
+	for _, r in ipairs(Stats.Runs(db)) do
+		local id = r.session
+		if not starts[id] then
+			ids[#ids + 1] = id
+		end
+		starts[id] = math.min(starts[id] or r.startAt, r.startAt)
+	end
+	table.sort(ids, function(a, b)
+		if starts[a] ~= starts[b] then
+			return starts[a] < starts[b]
+		end
+		return a < b
+	end)
+	local n = 0
+	for i, id in ipairs(ids) do
+		if id == run.session then
+			n = i
+		end
+	end
+	local k = { title = "SESSION " .. n .. DOT .. string.upper(Data.Name(Run.Dungeon(run), db)), last = "first session" }
+	local prev = ids[n - 1]
+	if prev then
+		local s = Stats.Compute(db, now, prev, { noLoot = true })
+		k.last = (s.marketPerHour and Money(s.marketPerHour) or "-") .. "/hr" .. DOT .. ns.Count(s.runs, "run")
+		local ghost = ns.Graph.Points(db, now, { session = prev, panel = true })
+		k.ghost = #ghost.points > 0 and ghost or nil
+	end
+	return k
+end
+
 -- The glance panel. { empty = true } with no runs; outside a run only perHour
 -- (and perHourValue, copper, for counting it up), delta and lockout. split.best
 -- marks a best time shown before any kill. runValue is runGold in copper.
@@ -262,6 +306,10 @@ end
 -- no run in progress, when the panel shows the wait in place of the timer.
 -- `char` (optional) is the logged-in character, whose cap is shown when no run
 -- is open; an open run's character always wins.
+-- While the open run is its session's only run: ghost (View.Kickoff's, the strip's
+-- faint "last session" line, until the session's own graph has two points), and
+-- until that run lands also kickoff (View.Kickoff), shown in place of the rate, with
+-- no delta then.
 function View.Panel(db, now, char)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
@@ -295,6 +343,13 @@ function View.Panel(db, now, char)
 	p.vendorOnly = Money(Run.Gold(run))
 	p.split = PanelSplit(db, run)
 	p.bar = Bar(run)
+	if #Stats.Runs(db, run.session) == 1 then
+		local k = View.Kickoff(db, now)
+		p.ghost = k.ghost
+		if run.landed == nil then
+			p.kickoff, p.delta = k, nil
+		end
+	end
 	return p
 end
 

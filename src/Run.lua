@@ -26,7 +26,9 @@ local _, ns = ...
 --
 -- db.open      the open run, or nil
 -- db.runs      closed runs, oldest first
--- db.session   { id, startAt }: runs less than SESSION_GAP apart share a session
+-- db.session   { id, startAt, kicked }: runs less than SESSION_GAP apart share a
+--              session; kicked once its kickoff ribbon showed (src/UI.lua; nil on
+--              older saves, whose sessions with a closed run never show one)
 -- db.sessions  [id] = { startAt, endAt }: endAt is set when a session is over, so
 --              the time after its last run (vendor, bank alt) is still counted
 -- db.lastAt    when anything was last recorded
