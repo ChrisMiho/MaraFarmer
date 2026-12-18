@@ -42,7 +42,9 @@ function Card.Rows(card, threshold)
 				kind = "item", item = item, count = e.count, value = value, ah = e.worth > item.value,
 			}
 		elseif value >= threshold then
-			valuable[#valuable + 1] = { kind = "valuable", item = item, count = e.count, value = value, ah = e.worth > item.value }
+			valuable[#valuable + 1] = {
+				kind = "valuable", item = item, count = e.count, value = value, ah = e.worth > item.value,
+			}
 		else
 			common.n = common.n + 1
 			common.value = common.value + value
