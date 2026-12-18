@@ -332,9 +332,8 @@ local function RoundAll(owner, ...)
 	end)
 end
 
--- The five instance-cap pips. Each is a disc (`ring`) with a smaller disc
--- (`hole`) in the header's colour over it, which leaves a 1 px ring, and a
--- `fill` that rises from the bottom. A flash texture behind them marks a slot
+-- The five instance-cap pips. Each is a faint disc (`ring`) and a `fill` that
+-- rises from the bottom over it. A flash texture behind them marks a slot
 -- coming free.
 local function BuildPips()
 	local pips = CreateFrame("Frame", nil, frame)
@@ -359,10 +358,6 @@ local function BuildPips()
 		pip:SetPoint("LEFT", pips, "LEFT", (i - 1) * (PIP + PIP_GAP), 0)
 		pip.ring = pip:CreateTexture(nil, "ARTWORK", nil, 0)
 		pip.ring:SetAllPoints()
-		pip.hole = pip:CreateTexture(nil, "ARTWORK", nil, 1)
-		pip.hole:SetSize(PIP - 2, PIP - 2)
-		pip.hole:SetPoint("CENTER")
-		Round(pip, pip.hole)
 		pip.fill = pip:CreateTexture(nil, "ARTWORK", nil, 2)
 		pip.fill:SetPoint("BOTTOMLEFT")
 		pip.fill:SetPoint("BOTTOMRIGHT")
@@ -699,12 +694,6 @@ local function Paint()
 	FillAll(w.edges, theme.accent, 0.55)
 	Fill(w.rule, theme.accent2)
 	Fill(w.ruleTick, theme.text, 0.6)
-	-- The pips' holes take the header's colour halfway up, where they sit.
-	local h1, h2 = theme.hdr1, theme.hdr2
-	local mid = { (h1[1] + h2[1]) / 2, (h1[2] + h2[2]) / 2, (h1[3] + h2[3]) / 2 }
-	for _, pip in ipairs(w.pip) do
-		Fill(pip.hole, mid)
-	end
 
 	local crest = theme.crest
 	local round = themeKey == "neutral"
@@ -874,7 +863,7 @@ local function PipFill(pip, fill)
 	pip.fill:Show()
 end
 
--- The five pips from View.Panel's lockout: filled for a used slot, a faint ring
+-- The five pips from View.Panel's lockout: filled for a used slot, a faint disc
 -- for a free one, filled to `fill` for the draining one; all amber when capped.
 -- Saves when the draining slot frees, so the tick can drain it.
 local function DrawPips(lockout, now)
@@ -886,14 +875,11 @@ local function DrawPips(lockout, now)
 	local c = lockout.capped and AMBER or theme.accent2
 	for i, pip in ipairs(w.pip) do
 		local state = lockout.pips[i] or { state = "free", fill = 0 }
+		Fill(pip.ring, c, 0.25)
 		if state.state == "free" then
-			Fill(pip.ring, { 1, 1, 1 }, 0.35)
-			pip.hole:Show()
 			pip.fill:Hide()
 		else
-			Fill(pip.ring, c)
 			Fill(pip.fill, c)
-			pip.hole:SetShown(state.state == "drain")
 			PipFill(pip, state.state == "drain" and state.fill or 1)
 			if state.state == "drain" then
 				drainAt = now + state.fill * Lockout.WINDOW
@@ -1321,20 +1307,20 @@ UI.Kit = {
 -- Builds the panel's model and the graph's (the slow part: the stats run each time)
 -- and draws them.
 local function Rebuild(now)
+	-- Whichever rebuild first sees the capped wait over says so, once per nextAt.
+	local prev = model and model.lockout and model.lockout.nextAt
 	model = View.Panel(ns.db, now)
 	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
 	Draw(model, now)
-end
-
--- The capped wait is over: the panel shows the freed slot, and says so once.
-local function Freed(now)
-	Rebuild(now)
-	if not Anim.Reduced() then
-		local c = theme.accent2
-		Anim.Flash(w.pipFlash, c[1] * 0.6, c[2] * 0.6, c[3] * 0.6)
-	end
-	if ns.db.sounds.on then
-		ns.Sound.Play("coin")
+	if prev and now >= prev and last.freed ~= prev then
+		last.freed = prev
+		if not Anim.Reduced() then
+			local c = theme.accent2
+			Anim.Flash(w.pipFlash, c[1] * 0.6, c[2] * 0.6, c[3] * 0.6)
+		end
+		if ns.db.sounds.on then
+			ns.Sound.Play("coin")
+		end
 	end
 end
 
@@ -1364,10 +1350,9 @@ local function Tick(elapsed)
 	if Run.CloseStale(ns.db, now) then
 		elapsed.full = 0
 		UI.Refresh()
-	elseif nextAt and now >= nextAt and last.freed ~= nextAt then
-		last.freed = nextAt
+	elseif nextAt and now >= nextAt then
 		elapsed.full = 0
-		Freed(now)
+		Rebuild(now)
 	elseif elapsed.full >= FULL_REFRESH then
 		-- Only the panel: the window is refreshed on changes, not on a timer.
 		elapsed.full = 0
