@@ -359,6 +359,7 @@ describe("View", function()
 			runs(3, T, 600)
 			local g = View.Graph(db, T + 5000, "all")
 			assert.equal("#3", g.points[3].label)
+			assert.equal("#3", g.points[3].axis)
 			db = { runs = {} }
 			runs(25, T, 1900)
 			g = View.Graph(db, T + 50000, View.DefaultSession(db))
@@ -379,6 +380,9 @@ describe("View", function()
 			for i = 0, 40 do clear(T + i * 86400 * 2, 240, 10000) end
 			g = View.Graph(db, T + 100 * 86400, "all")
 			assert.equal("Week of " .. D("%b %d", ns.Graph.Monday(g.points[1].at)), g.points[1].label)
+			-- The axis under a week is short; "Week of" stays for the tooltip.
+			assert.equal(D("%b %d", ns.Graph.Monday(g.points[1].at)), g.points[1].axis)
+			assert.equal(g.points[1].label, g.points[1].tip.title)
 			db = { runs = {} }
 			for i = 0, 40 do clear(T + i * 86400 * 8, 240, 10000) end
 			g = View.Graph(db, T + 400 * 86400, "all")

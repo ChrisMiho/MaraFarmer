@@ -13,9 +13,16 @@ local _, ns = ...
 -- Every region comes from pools (UI.Kit's) that each draw reuses; the ones a draw
 -- does not use are hidden. A redraw happens every 0.5 s while looting, so a draw
 -- without `animate` shows everything at once and builds nothing new. With
--- `animate` (the window opening or switching to Overview, the panel graph being
--- unfolded) and motion allowed, an OnUpdate reveals segments, columns and points
--- left to right over DRAW_IN seconds; a new draw cancels it.
+-- `animate` (the window opening, switching to Overview or to another session, a new
+-- point, the panel's switch flipped; not the panel strip unfolding) and motion
+-- allowed, an OnUpdate reveals segments, columns and points left to right over
+-- DRAW_IN seconds. A draw without `animate` during it carries the reveal on from
+-- where it was; a new animated draw starts it over.
+--
+-- The full style thins its labels when points crowd: an x-axis label on every k-th
+-- point counted back from the last, so the widest fits, and the gold over ordinary
+-- points only when there is MONEY_ROOM between points (spikes, epics, capped points
+-- and the last keep theirs; the tooltip has the rest).
 
 local Graph, Theme, Anim = ns.Graph, ns.Theme, ns.Anim
 
@@ -32,6 +39,8 @@ local COLUMN = 2         -- fill column width, px
 local DASH, GAP = 3, 4   -- the average line
 local MINI_DOTS = 12     -- the mini style leaves plain dots out past this many points
 local DRAW_IN = 1.1      -- seconds
+local MONEY_ROOM = 38    -- px between points below which ordinary gold labels go (full)
+local AXIS_GAP = 6       -- px kept clear between two x-axis labels (full)
 local WHITE = { 1, 1, 1 }
 local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
 
@@ -86,13 +95,16 @@ local NEW = {
 		local hit = CreateFrame("Frame", nil, chart.frame)
 		hit.chart = chart
 		hit:EnableMouse(chart.mouse)
-		hit:EnableMouseWheel(true)
+		-- Only the window's pane scrolls; over the panel strip the wheel stays the camera's.
+		hit:EnableMouseWheel(chart.style == "full" and chart.mouse)
 		hit:SetScript("OnEnter", function(self)
 			self.chart:Hover(self.index)
 		end)
 		hit:SetScript("OnLeave", function(self)
 			self.chart:Unhover()
-			GameTooltip:Hide()
+			if GameTooltip:IsOwned(self) then
+				GameTooltip:Hide()
+			end
 		end)
 		-- Pass the wheel on to the first ancestor that scrolls (the window's pane).
 		hit:SetScript("OnMouseWheel", function(self, delta)
@@ -261,8 +273,10 @@ function Chart:Average(ay, from, to, full, theme)
 	end
 end
 
--- A point's marker and labels. Returns the money label to fade on hover (full).
-function Chart:Point(p, x, y, theme, n, last)
+-- A point's marker and labels. `money` and `axis` say whether the full style draws
+-- an ordinary point's gold and its x-axis label (Draw thins both when crowded).
+-- Returns the money label to fade on hover (full).
+function Chart:Point(p, x, y, theme, n, last, money, axis)
 	local full, light = self.style == "full", Light(theme.accent)
 	local coin, epic = theme.bar.coin, Epic()
 	local marker = p.epic and epic or (p.spike and coin or light)
@@ -290,25 +304,29 @@ function Chart:Point(p, x, y, theme, n, last)
 		self:Reveal(x, self:Disc(x, y, 4, light, 0.85, 3))
 	end
 
-	local money
+	local label
 	if full then
 		local my
 		if p.epic then
 			self:Reveal(x, self:Icon(STAR, x, y - 25, 14, epic))
 			my = y - 13
-			money = self:Label(p.money, x, my, 10, epic)
+			label = self:Label(p.money, x, my, 10, epic)
 		elseif p.spike then
 			my = y - 14
-			money = self:Label(p.money, x, my, 11, coin)
-		else
+			label = self:Label(p.money, x, my, 11, coin)
+		elseif money or last or p.over then
 			my = (y > self.s.T + 14 or p.above) and y - 11 or y + 11
-			money = self:Label(p.money, x, my, 9, tone)
+			label = self:Label(p.money, x, my, 9, tone)
 		end
-		self:Reveal(x, money)
+		if label then
+			self:Reveal(x, label)
+		end
 		if p.over then -- drawn at the top edge: an arrow left of its gold says so
-			self:Reveal(x, self:Icon(Kit().ARROW_UP, x - money:GetStringWidth() / 2 - 7, my, 10, marker))
+			self:Reveal(x, self:Icon(Kit().ARROW_UP, x - label:GetStringWidth() / 2 - 7, my, 10, marker))
 		end
-		self:Label(p.label, x, self.height - 6, 9, theme.muted)
+		if axis then
+			self:Label(p.axis or p.label, x, self.height - 6, 9, theme.muted)
+		end
 	else
 		if p.epic then
 			self:Reveal(x, self:Icon(STAR, x, y - 7, 9, epic))
@@ -320,7 +338,30 @@ function Chart:Point(p, x, y, theme, n, last)
 			self:Reveal(x, self:Label(p.money, self.width - 5, y, 10, tone, "RIGHT"))
 		end
 	end
-	return money
+	return label
+end
+
+-- The width of `text` in the axis font, from a ruler string that is never seen.
+function Chart:Measure(text)
+	if not self.ruler then
+		self.ruler = Kit().Text(self.frame, 9, "CENTER")
+		self.ruler:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, 0)
+		self.ruler:SetAlpha(0)
+	end
+	self.ruler:SetFont(Kit().FONT, 9)
+	self.ruler:SetText(text)
+	return self.ruler:GetStringWidth() or 0
+end
+
+-- Hides GameTooltip when one of this chart's hit frames owns it.
+function Chart:DropTip()
+	local pool = self.pools.hit
+	for _, hit in ipairs(pool and pool.items or {}) do
+		if GameTooltip:IsOwned(hit) then
+			GameTooltip:Hide()
+			return
+		end
+	end
 end
 
 function Chart:Hits(xy, width, height, plotW)
@@ -338,7 +379,7 @@ end
 -- Draws `g` (View.Graph) into width x height from the frame's top-left. `animate`
 -- draws the curve in from the left, unless motion is reduced.
 function Chart:Draw(g, width, height, animate)
-	local hovered = self.hover
+	local hovered, carry = self.hover, self.revealT
 	self:StopReveal()
 	self:Unhover()
 	if not g or g.empty or not g.points or #g.points == 0 then
@@ -379,8 +420,17 @@ function Chart:Draw(g, width, height, animate)
 	if ay then
 		self:Average(ay, s.L, full and width - s.R or xy[n][1], full, theme)
 	end
+	local stride, roomy = 1, true
+	if full and n > 1 then
+		local spacing, widest = plotW / (n - 1), 0
+		for _, p in ipairs(points) do
+			widest = math.max(widest, self:Measure(p.axis or p.label))
+		end
+		stride = math.max(1, math.ceil((widest + AXIS_GAP) / spacing))
+		roomy = spacing >= MONEY_ROOM
+	end
 	for i, p in ipairs(points) do
-		self.money[i] = self:Point(p, xy[i][1], xy[i][2], theme, n, i == n)
+		self.money[i] = self:Point(p, xy[i][1], xy[i][2], theme, n, i == n, roomy, (n - i) % stride == 0)
 	end
 	self:Hits(xy, width, height, plotW)
 
@@ -388,24 +438,32 @@ function Chart:Draw(g, width, height, animate)
 	self:StopPulses((self.pools.pulse and self.pools.pulse.used or 0) + 1)
 	self.frame:Show()
 
-	if animate and not Anim.Reduced() then
-		self:StartReveal()
+	if not Anim.Reduced() then
+		if animate then
+			self:StartReveal(0)
+		elseif carry then
+			self:StartReveal(carry)
+		end
 	end
-	if hovered and self.hits[hovered] and self.hits[hovered]:IsMouseOver() then
+	if hovered and self.mouse and self.hits[hovered] and self.hits[hovered]:IsMouseOver() then
 		self:Hover(hovered)
+	else
+		self:DropTip()
 	end
 end
 
-function Chart:StartReveal()
+-- Reveals the draw left to right, `from` seconds already in (self.revealT counts
+-- them while it runs).
+function Chart:StartReveal(from)
 	local list = self.reveal
 	table.sort(list, function(a, b) return a.x < b.x end)
 	for _, item in ipairs(list) do
 		item.region:Hide()
 	end
-	local width, elapsed, next_ = self.width, 0, 1
-	self.frame:SetScript("OnUpdate", function(frame, dt)
-		elapsed = elapsed + dt
-		local t = elapsed / DRAW_IN
+	local width, next_ = self.width, 1
+	self.revealT = from or 0
+	local function Step(frame)
+		local t = self.revealT / DRAW_IN
 		local edge = t >= 1 and math.huge or width * Anim.EaseOut(t)
 		while list[next_] and list[next_].x <= edge do
 			list[next_].region:Show()
@@ -413,12 +471,19 @@ function Chart:StartReveal()
 		end
 		if not list[next_] then
 			frame:SetScript("OnUpdate", nil)
+			self.revealT = nil
 		end
+	end
+	self.frame:SetScript("OnUpdate", function(frame, dt)
+		self.revealT = self.revealT + dt
+		Step(frame)
 	end)
+	Step(self.frame)
 end
 
 function Chart:StopReveal()
 	self.frame:SetScript("OnUpdate", nil)
+	self.revealT = nil
 end
 
 --------------------------------------------------------------------------
@@ -515,9 +580,7 @@ end
 
 -- Hides everything (an empty graph, a folded panel strip).
 function Chart:Clear()
-	if self.hover then
-		GameTooltip:Hide()
-	end
+	self:DropTip()
 	self:StopReveal()
 	self:Unhover()
 	self:StopPulses(1)
@@ -532,6 +595,7 @@ function Chart:SetMouse(on)
 	local pool = self.pools.hit
 	for _, hit in ipairs(pool and pool.items or {}) do
 		hit:EnableMouse(self.mouse)
+		hit:EnableMouseWheel(self.style == "full" and self.mouse)
 	end
 end
 

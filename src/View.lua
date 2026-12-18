@@ -354,6 +354,7 @@ local GRAPH_TITLE = {
 	day = "GOLD PER RUN, DAILY", week = "GOLD PER RUN, WEEKLY", month = "GOLD PER RUN, MONTHLY",
 }
 
+-- The point's name, also the group tooltip's title.
 local function GraphLabel(unit, point)
 	if unit == "run" then
 		return "#" .. point.index
@@ -365,6 +366,14 @@ local function GraphLabel(unit, point)
 		return Date("%b", point.at)
 	end
 	return Date("%b %d", point.at) -- day, session
+end
+
+-- The short name under the x axis: the label, but a week loses its "Week of".
+local function GraphAxis(unit, point)
+	if unit == "week" then
+		return Date("%b %d", ns.Graph.Monday(point.at))
+	end
+	return point.label
 end
 
 local function GraphDrops(point)
@@ -399,9 +408,9 @@ end
 -- The gold-per-run graph: the Graph model with text added. Graph fields (unit, avg,
 -- lo, hi, capped, best, points[].value / spike / epic / over / open) are kept for
 -- drawing. Adds title, bestText, avgText (nil without an average), switchable (panel:
--- the session has more runs than the panel shows) and per point label, money, above
--- (nil without an average) and tip. `panel` ignores sessionID for the default
--- session; `all` makes the panel show every run.
+-- the session has more runs than the panel shows) and per point label, axis (the
+-- short x-axis label), money, above (nil without an average) and tip. `panel`
+-- ignores sessionID for the default session; `all` makes the panel show every run.
 function View.Graph(db, now, sessionID, panel, all)
 	if panel then
 		sessionID = View.DefaultSession(db)
@@ -421,6 +430,7 @@ function View.Graph(db, now, sessionID, panel, all)
 	end
 	for _, point in ipairs(g.points) do
 		point.label = GraphLabel(g.unit, point)
+		point.axis = GraphAxis(g.unit, point)
 		point.money = Money(point.value)
 		if g.avg then
 			point.above = point.value >= g.avg
