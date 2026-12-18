@@ -1351,7 +1351,7 @@ local function ReleaseCard(card)
 	card:Hide()
 	for _, row in pairs(card.rows) do
 		row:Hide()
-		row.start, row.data = nil, nil
+		row.start, row.data, row.counted = nil, nil, nil
 		rowPool[#rowPool + 1] = row
 	end
 	card.rows, card.model, card.npc = {}, nil, nil
@@ -1359,10 +1359,44 @@ local function ReleaseCard(card)
 	Stack()
 end
 
--- Every frame while the card is up: rows sliding in, the line draining (held while
--- the mouse is over the card), then the fade out.
+-- The header's number as it is on screen now: easing from card.from to card.to
+-- over TWEEN from card.t0.
+local function CardShown(card, now)
+	local p = (now - card.t0) / TWEEN
+	if p >= 1 or Anim.Reduced() then
+		return card.to
+	end
+	return card.from + (card.to - card.from) * Anim.EaseOut(p)
+end
+
+-- Adds to the header's target each row's value once the player can see the row
+-- (it has started sliding in, or never slides), so the total counts up in step
+-- with the rows. A new target eases on from the number on screen.
+local function CountRows(card, now)
+	local target = card.to
+	for _, row in pairs(card.rows) do
+		local value = row.data and row.data.value or 0
+		if (not row.start or now >= row.start) and row.counted ~= value then
+			target = target + value - (row.counted or 0)
+			row.counted = value
+		end
+	end
+	if target ~= card.to then
+		card.from, card.to, card.t0 = CardShown(card, now), target, now
+		card.counting = true
+	end
+	if card.counting then
+		local shown = CardShown(card, now)
+		card.total:SetText(Money(shown))
+		card.counting = shown ~= card.to
+	end
+end
+
+-- Every frame while the card is up: rows sliding in, the header counting with
+-- them, the line draining (held while the mouse is over the card), then the fade out.
 local function CardUpdate(card, dt)
 	local now = GetTime()
+	CountRows(card, now)
 	for _, row in pairs(card.rows) do
 		if row.start then
 			local p = (now - row.start) / ROW_SLIDE
@@ -1453,17 +1487,23 @@ local function DrawCard(card)
 	end
 	for key, row in pairs(card.rows) do
 		if not seen[key] then
+			-- A row that leaves takes its share off the target.
+			local shown = CardShown(card, now)
+			card.from, card.to, card.t0 = shown, card.to - (row.counted or 0), now
+			card.counting = true
 			card.rows[key] = nil
 			row:Hide()
-			row.start, row.data = nil, nil
+			row.start, row.data, row.counted = nil, nil, nil
 			rowPool[#rowPool + 1] = row
 		end
 	end
 	card:SetHeight(CARD_HEAD + #list * CARD_ROW + 4 + CARD_LINE)
-	-- The total counts up until the last row has landed.
-	local seconds = math.max(TWEEN, card.lastStart + ROW_SLIDE - now)
-	Anim.Tween(card.total, card.shown, total, seconds, Money)
-	card.shown = total
+	-- Rows already in sight count now; the rest as each starts sliding in
+	-- (CardUpdate). With reduce motion every row is in sight: the full total at once.
+	CountRows(card, now)
+	if reduced then
+		card.total:SetText(Money(total))
+	end
 end
 
 -- A boss's loot window opened: a card for `npc` (its creature id) headed `name`.
@@ -1476,11 +1516,9 @@ function UI.BossCard(npc, name)
 	if not card then
 		card = table.remove(cardPool) or NewCard()
 		card.npc, card.model = npc, Card.New(npc, name)
-		card.shown, card.lastStart = 0, -math.huge
-		-- Also stops a count left running from the card's last use.
-		Anim.Tween(card.total, 0, 0, 0, function()
-			return ""
-		end)
+		card.lastStart = -math.huge
+		card.from, card.to, card.t0, card.counting = 0, 0, 0, false
+		card.total:SetText("")
 		card:SetHeight(CARD_HEAD + 4 + CARD_LINE)
 		table.insert(cards, 1, card)
 		Stack()
