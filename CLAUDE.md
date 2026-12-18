@@ -75,8 +75,8 @@ but not yet played.
   the items and coin arrive later as separate events. Keep the claim at the moment the
   event arrives. The displayed buckets (`Stats.RunBuckets`) must always add up to
   `Run.Gold` and `Run.Market`; there is a test for it.
-- The display is a four-line glance panel plus a tabbed window (Overview, Sources, Loot,
-  Runs, Records). Each item shows one best-of figure; tooltips show vendor only. A
+- The display is a four-line glance panel plus a tabbed window (Overview, Loot, Runs,
+  Records, Career). Each item shows one best-of figure; tooltips show vendor only. A
   profession row shows only for a profession the character has used.
 - `src/Junk.lua` destroys the player's items, which cannot be undone. Its rules (grey
   only, only ids looted in the instance, under the worth limit, one item per click,

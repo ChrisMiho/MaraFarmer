@@ -1,13 +1,14 @@
 local _, ns = ...
 
--- The window: four tabs (Overview, Loot, Runs, Records) for the session picked
--- in the header's dropdown, or all time. Overview answers "where did my gold come
+-- The window: five tabs (Overview, Loot, Runs, Records, Career) for the session
+-- picked in the header's dropdown, or all time (Records and Career always cover
+-- all time, so the dropdown dims on them). Overview answers "where did my gold come
 -- from" and ends with the gold-per-run graph (src/Chart.lua); Runs holds the kill
 -- times and gold per run above the table. Opened from the panel's button,
 -- /mf full or /mf history; it replaced the old History window. Overview shows a
 -- pace row (runs an hour against the cap of 5, average cycle, capped, waited) once
 -- the session has two runs; Runs has a Cycle column (start to next start) and an
--- amber "waited" mark after the run number; Records' best session carries runs/hr.
+-- amber "waited" mark (a watch icon and m:ss) after the run number; Records' best session carries runs/hr.
 --
 -- Everything shown comes from src/View.lua, which is tested; this file only places
 -- text and textures, so it is proven in game only. Colours come from the active
@@ -16,7 +17,7 @@ local _, ns = ...
 -- src/UI.lua (UI.Kit), so the panel and the window look alike.
 --
 -- Cost: nothing is worked out while the window is hidden, and only the tab in front
--- is, so Records (every session and run) runs only while its tab is open. The
+-- is, so Records and Career (every session and run) run only while their tab is open. The
 -- session list is cached (see Sessions), and refreshes from the tracker, which
 -- come with every item and coin looted, are gathered into one draw per 0.5 s.
 -- Each tab is a scroll frame whose rows come from pools that every draw reuses.
@@ -28,8 +29,11 @@ local View, Theme, Anim = ns.View, ns.Theme, ns.Anim
 local Kit = ns.UI.Kit
 local Text, Solid, Ink, Fill, FillAll, Code = Kit.Text, Kit.Solid, Kit.Ink, Kit.Fill, Kit.FillAll, Kit.Code
 
--- Amber for "waited": a pause the lockout asked for, not a fault.
+-- Amber for "waited": a pause the lockout asked for, not a fault. The Runs mark
+-- is a small pocket-watch icon (the game font has no hourglass glyph).
 local WAITED = { 1, 0.70, 0.28 }
+local WAIT_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
+local WAIT_ICON_SIZE = 9
 
 local Window = {}
 ns.Window = Window
@@ -55,6 +59,7 @@ local TAB_LIST = {
 	{ key = "loot", label = "Loot" },
 	{ key = "runs", label = "Runs" },
 	{ key = "records", label = "Records" },
+	{ key = "career", label = "Career" },
 }
 
 local frame, theme
@@ -916,7 +921,12 @@ function Draw.runs(pane, db, now)
 			row.mark:SetSize(6, 6)
 			row.mark:SetPoint("LEFT", row, "LEFT", 2, 0)
 			row.badge = Text(row, 9)
+			row.waitIcon = row:CreateTexture(nil, "ARTWORK")
+			row.waitIcon:SetSize(WAIT_ICON_SIZE, WAIT_ICON_SIZE)
+			row.waitIcon:SetTexture(WAIT_ICON)
+			row.waitIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92) -- trim the icon's border
 			row.wait = Text(row, 9)
+			row.wait:SetPoint("LEFT", row.waitIcon, "RIGHT", 2, 0)
 		end
 		local cells = row.cells
 		cells[1]:SetText(r.number)
@@ -933,19 +943,22 @@ function Draw.runs(pane, db, now)
 			row.badge:SetText("")
 			Ink(cells[1], theme.money.gold)
 		end
-		-- The hourglass and m:ss after the number (and the badge); the tooltip has the full wording.
-		-- Left off where it would run into Started.
+		-- The watch icon and m:ss after the number (and the badge); the tooltip has the
+		-- full wording. Left off where the two would run into Started.
 		local waitAt = badgeAt
 		if row.badge:GetText() ~= "" then
 			waitAt = waitAt + row.badge:GetStringWidth() + 5
 		end
-		row.wait:ClearAllPoints()
-		row.wait:SetPoint("LEFT", row, "LEFT", waitAt, 0)
-		row.wait:SetText(r.waited and (r.waited:gsub(" waited", "")) or "")
+		row.waitIcon:ClearAllPoints()
+		row.waitIcon:SetPoint("LEFT", row, "LEFT", waitAt, 0)
+		row.wait:SetText(r.waited and (r.waited:gsub("^waited ", "")) or "")
 		Ink(row.wait, WAITED)
-		if r.waited and waitAt + row.wait:GetStringWidth() > columns[2][1] - 2 then
+		local shown = r.waited ~= nil
+		if shown and waitAt + WAIT_ICON_SIZE + 2 + row.wait:GetStringWidth() > columns[2][1] - 2 then
 			row.wait:SetText("")
+			shown = false
 		end
+		row.waitIcon:SetShown(shown)
 		cells[2]:SetText(r.started)
 		Ink(cells[2], theme.muted)
 		cells[3]:SetText(r.time)
@@ -1035,11 +1048,204 @@ function Draw.records(pane, db, now)
 end
 
 --------------------------------------------------------------------------
+-- Career
+--------------------------------------------------------------------------
+
+local BOSS_H = 58 -- a Career boss card: a Records cell with a milestone bar
+
+local function NewTipCell(pane)
+	local cell = NewRecord(pane)
+	cell:EnableMouse(true)
+	cell:EnableMouseWheel(true)
+	cell:SetScript("OnMouseWheel", function(_, delta)
+		Wheel(pane, delta)
+	end)
+	cell:SetScript("OnEnter", Enter)
+	cell:SetScript("OnLeave", HideTip)
+	return cell
+end
+
+local function BossTip(b)
+	TipTitle(b.name)
+	for _, pair in ipairs(b.tip) do
+		TipPair(pair[1], pair[2])
+	end
+end
+
+-- One line of small muted figures, `parts` joined by a spaced dash.
+local function Extras(pane, y, parts)
+	local text = Get(pane, "careerExtra", Label(10))
+	At(pane, text, 0, y)
+	text:SetWidth(INNER)
+	text:SetText(table.concat(parts, "   -   "))
+	Ink(text, theme.muted)
+	return y + 16
+end
+
+-- A thin bar `share` full: a faint track and its fill.
+local function Progress(pane, x, y, width, share, colour)
+	local track = Get(pane, "careerTrack", Tex("ARTWORK"))
+	At(pane, track, x, y)
+	track:SetSize(width, 3)
+	Fill(track, WHITE, 0.08)
+	local fill = Get(pane, "careerFill", Tex("OVERLAY"))
+	local filled = math.floor(width * math.min(1, share) + 0.5)
+	if filled > 0 then
+		At(pane, fill, x, y)
+		fill:SetSize(filled, 3)
+		Fill(fill, colour)
+	else
+		fill:Hide()
+	end
+end
+
+local function CareerHeader(pane, v)
+	local label = Get(pane, "careerLabel", Label(9))
+	At(pane, label, 0, 0)
+	label:SetText(v.title:upper())
+	Ink(label, theme.muted)
+	local gold = Get(pane, "careerGold", Label(20))
+	At(pane, gold, 0, 12)
+	gold:SetText(v.gold .. (v.est and (" " .. Code(theme.muted) .. "est|r") or ""))
+	Ink(gold, theme.text)
+	local since = Get(pane, "careerRight", Label(11, "RIGHT"))
+	since:ClearAllPoints()
+	since:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", INNER, -6)
+	since:SetText(Code(theme.muted) .. "Farming since|r " .. v.since)
+	Ink(since, theme.text)
+	local sub = Get(pane, "careerRight", Label(11, "RIGHT"))
+	sub:ClearAllPoints()
+	sub:SetPoint("TOPRIGHT", pane.content, "TOPLEFT", INNER, -22)
+	sub:SetText(v.sub)
+	Ink(sub, theme.muted)
+	return 44
+end
+
+local function TimeBar(pane, y, t)
+	local colours = {
+		clearing = { theme.accent, 1 }, after = { theme.accent, 0.5 }, outside = { theme.muted, 0.35 },
+	}
+	local x = 0
+	for _, seg in ipairs(t.segments) do
+		local tex = Get(pane, "careerTime", Tex("ARTWORK"))
+		local width = math.floor(seg.share * INNER + 0.5)
+		if width > 0 then
+			At(pane, tex, x, y)
+			tex:SetSize(width, 12)
+			Fill(tex, colours[seg.key][1], colours[seg.key][2])
+			x = x + width
+		else
+			tex:Hide()
+		end
+	end
+	local left = 0
+	for _, seg in ipairs(t.segments) do
+		local dot = Get(pane, "careerTimeDot", Tex("ARTWORK"))
+		At(pane, dot, left, y + 19)
+		dot:SetSize(6, 6)
+		Fill(dot, colours[seg.key][1], colours[seg.key][2])
+		local text = Get(pane, "careerTimeText", Label(10))
+		At(pane, text, left + 9, y + 17)
+		text:SetText(seg.label .. " " .. Code(theme.text) .. seg.value .. "|r")
+		Ink(text, theme.muted)
+		left = left + 9 + text:GetStringWidth() + 16
+	end
+	return y + 34
+end
+
+local function Milestones(pane, y, list)
+	local x = 0
+	for _, m in ipairs(list) do
+		local text = Get(pane, "careerMile", Label(11))
+		At(pane, text, x, y)
+		text:SetText(m.label)
+		Ink(text, theme.text)
+		local tx = x + math.floor(text:GetStringWidth() + 0.5) + 6
+		Progress(pane, tx, y + 5, 46, m.share, theme.accent2)
+		x = tx + 46 + 20
+	end
+	return y + 16
+end
+
+function Draw.career(pane, db, now)
+	local v = View.Career(db, now)
+	if v.empty then
+		return v, 0
+	end
+	local y = CareerHeader(pane, v)
+
+	local n = #v.tiles
+	local tw = (INNER - GAP * (n - 1)) / n
+	for i, t in ipairs(v.tiles) do
+		local cell = Get(pane, "record", NewRecord)
+		cell:SetSize(tw, CELL_H)
+		At(pane, cell, (i - 1) * (tw + GAP), y)
+		DrawRecord(cell, t, tw)
+	end
+	y = y + CELL_H
+
+	if #v.bosses > 0 then
+		y = Section(pane, y, "Kills")
+		local per = math.min(3, #v.bosses)
+		local bw = (INNER - GAP * (per - 1)) / per
+		for i, b in ipairs(v.bosses) do
+			local bx, by = ((i - 1) % per) * (bw + GAP), y + math.floor((i - 1) / per) * (BOSS_H + GAP)
+			local cell = Get(pane, "careerBoss", NewTipCell)
+			cell:SetSize(bw, BOSS_H)
+			At(pane, cell, bx, by)
+			DrawRecord(cell, { label = b.name, value = b.value, sub = b.sub }, bw)
+			Fill(cell.edge, theme.bar.boss)
+			cell.tip, cell.data = BossTip, b
+			Progress(pane, bx + 10, by + 38, bw - 20, b.share, theme.bar.boss)
+		end
+		y = y + math.ceil(#v.bosses / per) * (BOSS_H + GAP) - GAP + 6
+	end
+	y = Extras(pane, y, v.extras)
+
+	y = Section(pane, y, "Time")
+	y = TimeBar(pane, y, v.time)
+	y = Extras(pane, y, v.time.extras)
+
+	y = Section(pane, y, "Loot and luck")
+	y = QualityBar(pane, y, v.quality)
+	local hw = (INNER - GAP) / 2
+	local drop = Get(pane, "record", NewRecord)
+	drop:SetSize(hw, CELL_H)
+	At(pane, drop, 0, y)
+	local best = v.bestDrop
+	DrawRecord(drop, {
+		label = "Best drop", value = best and best.name or "-", q = best and best.q, sub = best and best.value,
+	}, hw)
+	if v.hunt then
+		local hunt = Get(pane, "careerHunt", NewRecord)
+		hunt:SetSize(hw, CELL_H)
+		At(pane, hunt, hw + GAP, y)
+		DrawRecord(hunt, {
+			label = v.hunt.found and "The hunt: found!" or "The hunt", value = v.hunt.name, q = v.hunt.q, sub = v.hunt.sub,
+		}, hw)
+		local r, g, b = Kit.QualityColour(v.hunt.q)
+		hunt.edge:SetColorTexture(r, g, b)
+		hunt.bg:SetColorTexture(r, g, b, v.hunt.found and 0.22 or 0.06)
+	end
+	y = y + CELL_H
+
+	y = Section(pane, y, "Next milestones")
+	y = Milestones(pane, y, v.milestones)
+	return v, y + 4
+end
+
+--------------------------------------------------------------------------
 -- Drawing the frame
 --------------------------------------------------------------------------
 
+local ALL_TIME = { records = true, career = true }
+
+-- The session dropdown and its played line say nothing about an all-time tab.
 local function DrawTabs()
 	Kit.PaintTabs(w.tabs, current, theme)
+	local alpha = ALL_TIME[current] and 0.45 or 1
+	w.drop:SetAlpha(alpha)
+	w.info:SetAlpha(alpha)
 end
 
 local function DrawPane(db, now)
@@ -1059,9 +1265,11 @@ local function DrawPane(db, now)
 end
 
 -- The cached View.SessionInfo, worked out again when forced or when the session,
--- the number of runs or the open run has changed (each changes the list's labels).
+-- the number of runs, the open run or the number of cap blocks has changed (each
+-- changes the list's labels: a block adds ", capped").
 local function Sessions(db, now, force)
 	local key = tostring(db.session and db.session.id) .. ":" .. #db.runs .. ":" .. tostring(db.open and db.open.id)
+		.. ":" .. #(db.blocks or {})
 	if force or not sessions or key ~= sessionsKey then
 		sessions, sessionsKey = View.SessionInfo(db, now), key
 	end
@@ -1231,7 +1439,7 @@ local function BuildHeader()
 	end)
 	drop.tip, drop.data = function(text)
 		TipLine(text, theme.text)
-	end, "Pick a session, or all time. Records always cover all time."
+	end, "Pick a session, or all time. Records and Career always cover all time."
 	drop:SetScript("OnEnter", Enter)
 	drop:SetScript("OnLeave", HideTip)
 	w.drop = drop

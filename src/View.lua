@@ -227,10 +227,14 @@ local function PanelLockout(db, now, char)
 	}
 end
 
--- The character the panel speaks for: the open run's, else the latest run's.
-local function PanelChar(db)
+-- The character the panel speaks for: the open run's, else `char` (the one
+-- logged in), else the latest run's.
+local function PanelChar(db, char)
 	if db.open then
 		return db.open.char
+	end
+	if char then
+		return char
 	end
 	local runs = Stats.Runs(db)
 	return runs[#runs] and runs[#runs].char
@@ -242,7 +246,9 @@ end
 -- lockout is the instance cap (PanelLockout); rhythm is how far the open run is
 -- through one 12-minute slot (not clamped); countdown is true while capped with
 -- no run in progress, when the panel shows the wait in place of the timer.
-function View.Panel(db, now)
+-- `char` (optional) is the logged-in character, whose cap is shown when no run
+-- is open; an open run's character always wins.
+function View.Panel(db, now, char)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
 	end
@@ -253,7 +259,7 @@ function View.Panel(db, now)
 		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
 		delta = Delta(s, all),
 	}
-	local char = PanelChar(db)
+	char = PanelChar(db, char)
 	if char then
 		p.lockout = PanelLockout(db, now, char)
 	end
@@ -390,8 +396,10 @@ end
 
 -- Overview, "where the gold came from": header = { perHour, delta, gold, est, runs,
 -- length }, sources and total (SourceRows), topItems (at most 3: id, name, q, n,
--- gold, value). `known` is the character's professions (see SourceRows). All time
--- has nothing to compare with, so no delta.
+-- gold, value), and pace = { perHour, avgCycle, capped, waited } (text; capped
+-- and waited nil when there were none), present only with 2 or more runs (see
+-- Lockout.Pace). `known` is the character's professions (see SourceRows). All
+-- time has nothing to compare with, so no delta.
 function View.Overview(db, now, sessionID, known)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	if s.runs == 0 then
@@ -599,7 +607,7 @@ function View.Runs(db, now, sessionID)
 			best = run == fastest, open = run == db.open,
 			cycle = ns.Duration(pace.cycles[run.id]), cycleValue = pace.cycles[run.id],
 			timeValue = Run.Time(run, now),
-			waited = pace.waits[run.id] and ("\226\167\151 waited " .. ns.Duration(pace.waits[run.id])) or nil,
+			waited = pace.waits[run.id] and ("waited " .. ns.Duration(pace.waits[run.id])) or nil,
 		}
 	end
 	return v
@@ -620,7 +628,7 @@ function View.Records(db, now)
 	end
 	local r = Stats.Records(db, now)
 	local b, clear, rich, drop, skins = r.bestSession, r.fastestClear, r.richestRun, r.bestDrop, r.mostSkins
-	local life = r.lifetime
+	local lucky = r.luckiestRun
 	local v = {
 		rows = {
 			{
@@ -638,16 +646,192 @@ function View.Records(db, now)
 			},
 			{ key = "mostSkins", label = "Most skins in a run", value = skins and tostring(skins.count) or "-",
 				sub = skins and skins.char },
-			{
-				key = "lifetime", label = "Lifetime", value = Money(life.gold),
-				sub = ns.Count(life.runs, "run") .. ", " .. string.format("%.1f", life.elapsed / 3600) .. " hours",
-			},
+			{ key = "luckiest", label = "Luckiest run", value = lucky and ns.Count(lucky.count, "blue") or "-",
+				sub = lucky and lucky.char },
 		},
 		fights = {},
 	}
 	for _, id in ipairs(Route(db)) do
 		local f = r.fastestFight[id]
 		v.fights[#v.fights + 1] = { name = Short(id), value = ns.Duration(f and f.fight), sub = f and f.char }
+	end
+	return v
+end
+
+--------------------------------------------------------------------------
+-- Career (all time): see src/Career.lua
+--------------------------------------------------------------------------
+
+-- "5h 11m", "52m": the Career tab's long durations.
+local function Hours(seconds)
+	local minutes = math.floor((seconds or 0) / 60)
+	if minutes >= 60 then
+		return math.floor(minutes / 60) .. "h " .. (minutes % 60) .. "m"
+	end
+	return minutes .. "m"
+end
+
+local function Thousands(n)
+	local text = tostring(math.floor(n + 0.5))
+	while true do
+		local done
+		text, done = text:gsub("^(%d+)(%d%d%d)", "%1,%2")
+		if done == 0 then
+			return text
+		end
+	end
+end
+
+-- "1 run", "2,500 runs"; `plural` where adding "s" is wrong.
+local function Many(n, noun, plural)
+	return Thousands(n) .. " " .. (n == 1 and noun or plural or (noun .. "s"))
+end
+
+local MILESTONE = {
+	runs = function(n) return Many(n, "run") end,
+	hours = function(n) return Many(n, "hour") end,
+	gold = function(n) return Thousands(n / 10000) .. "g" end,
+	blues = function(n) return Many(n, "blue") end,
+}
+
+-- A milestone as the player reads it: "25 runs", "10 hours", "250g", "100 blues".
+function View.MilestoneLabel(key, n)
+	return MILESTONE[key](n)
+end
+
+-- The Career tab: { empty, title, gold, est, since, sub, tiles = { label, value, sub },
+-- bosses = { id, name, value, sub, share, tip = { pairs } }, extras = { text },
+-- time = { total, segments = { key, label, value, share }, extras = { text } },
+-- quality = { q, label, n, share }, bestDrop = { name, q, value } or nil,
+-- hunt = { name, q, sub, found }, milestones = { key, label, share } }.
+function View.Career(db, now)
+	if #Stats.Runs(db) == 0 then
+		return {
+			empty = true, tiles = {}, bosses = {}, extras = {}, quality = {}, milestones = {},
+			time = { segments = {}, extras = {} },
+		}
+	end
+	local Career = ns.Career
+	local c = Career.Compute(db, now)
+	local bossCount = 0
+	for _ in pairs(c.bosses) do
+		bossCount = bossCount + 1
+	end
+	local v = {
+		title = "Maraudon career",
+		gold = Money(c.gold), est = c.gold > c.vendor or nil,
+		since = c.firstAt and Date("%b %d", c.firstAt) or "-",
+		sub = ns.Count(c.runs, "run") .. " - " .. ns.Count(c.sessions, "session") .. " - "
+			.. ns.Count(c.chars, "character"),
+		tiles = {
+			{ label = "Boss kills", value = Thousands(c.kills), sub = Many(bossCount, "boss", "bosses") },
+			{ label = "Farming time", value = Hours(c.elapsed), sub = "all sessions" },
+			{ label = "Items looted", value = Thousands(c.itemCount), sub = Many(c.blues, "blue") },
+			{ label = "Deaths", value = Thousands(c.deaths), sub = c.deaths == 0 and "never died" or "all runs" },
+		},
+		bosses = {}, extras = {}, quality = {}, milestones = {},
+	}
+
+	-- Bosses in the order a clear meets them, then any the data does not know.
+	local order, listed = {}, {}
+	for _, id in ipairs(Data.order) do
+		if c.bosses[id] then
+			order[#order + 1], listed[id] = id, true
+		end
+	end
+	for id in pairs(c.bosses) do
+		if not listed[id] then
+			order[#order + 1] = id
+		end
+	end
+	for _, id in ipairs(order) do
+		local boss = c.bosses[id]
+		local nextAt = Career.Next(boss.kills, Career.BOSS_START)
+		local tip = {
+			{ "Killed", ns.Count(boss.kills, "time") },
+			{ "First kill", Date("%b %d, %H:%M", boss.firstAt) },
+		}
+		if boss.fights > 0 then
+			tip[#tip + 1] = { "Average fight", ns.Duration(boss.sumFight / boss.fights) }
+			tip[#tip + 1] = { "Time spent fighting", Hours(boss.sumFight) }
+		end
+		v.bosses[#v.bosses + 1] = {
+			id = id, name = Data.bosses[id] or boss.name or ("Boss #" .. tostring(id)),
+			value = Thousands(boss.kills), sub = (nextAt - boss.kills) .. " to " .. nextAt,
+			share = boss.kills / nextAt, tip = tip,
+		}
+	end
+
+	v.extras[1] = ns.Count(c.trash, "extra mob corpse") .. " looted"
+	for _, entry in ipairs(Data.gathering) do
+		local n = c.casts[entry.key] or 0
+		if n > 0 then
+			v.extras[#v.extras + 1] = ns.Count(n, entry.unit)
+		end
+	end
+	v.extras[#v.extras + 1] = ns.Count(c.pulls, "pull")
+
+	local total = c.clearing + c.after + c.outside
+	local function Part(key, label, seconds)
+		return { key = key, label = label, value = Hours(seconds), share = total > 0 and seconds / total or 0 }
+	end
+	v.time = {
+		total = Hours(c.elapsed),
+		segments = {
+			Part("clearing", "Clearing", c.clearing),
+			Part("after", "Inside after the last boss", c.after),
+			Part("outside", "Outside: vendor, reset, travel", c.outside),
+		},
+		extras = { "In combat " .. Hours(c.combat) },
+	}
+	if c.longest then
+		v.time.extras[#v.time.extras + 1] = "Longest session " .. Hours(c.longest)
+	end
+	if c.avgSession then
+		v.time.extras[#v.time.extras + 1] = "Average session " .. Hours(c.avgSession)
+	end
+
+	-- Every quality looted, high to low, with epic always there: it is the hunt.
+	local count = 0
+	for _, n in pairs(c.quality) do
+		count = count + n
+	end
+	for q = #QUALITY, 0, -1 do
+		local n = c.quality[q] or 0
+		if n > 0 or q == Career.EPIC then
+			v.quality[#v.quality + 1] = { q = q, label = QUALITY[q], n = Thousands(n), share = count > 0 and n / count or 0 }
+		end
+	end
+	-- Low to high reads like the Loot tab's bar; epic stays last.
+	table.sort(v.quality, function(a, b)
+		return a.q < b.q
+	end)
+
+	local best
+	for _, entry in pairs(c.loot) do
+		if not entry.countOnly and (not best or entry.w > best.w) then
+			best = entry
+		end
+	end
+	if best then
+		v.bestDrop = { name = best.name, q = best.q, value = Money(best.w) }
+	end
+
+	local hunt = Data.hunt
+	if hunt then
+		local bossName = Short(hunt.boss)
+		local found = c.hunt.found
+		v.hunt = { name = hunt.name, q = Career.EPIC, found = found and true or nil }
+		if found then
+			v.hunt.sub = "Found " .. Date("%b %d", found.at) .. ", on run " .. found.run .. ", after "
+				.. ns.Count(found.kills, bossName .. " kill") .. "."
+		else
+			v.hunt.sub = "Not yet. " .. ns.Count(c.hunt.kills, bossName .. " kill") .. " and counting."
+		end
+	end
+
+	for _, m in ipairs(Career.Milestones(c)) do
+		v.milestones[#v.milestones + 1] = { key = m.key, label = MILESTONE[m.key](m.next), share = m.share }
 	end
 	return v
 end
