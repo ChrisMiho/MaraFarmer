@@ -21,10 +21,11 @@ local _, ns = ...
 --
 -- The tabs: Overview answers "where did the gold come from" (header, one row per
 -- source, top items); Runs holds the per-run table plus the kill-times timeline
--- and the gold-per-run chart; Loot and Records are as named.
+-- and the gold-per-run chart; Graph (View.Graph) formats the gold-per-run graph
+-- for the Overview tab and the panel; Loot and Records are as named.
 -- View.Thresholds serves the settings window's typed sound amounts.
 
-local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
+local Run, Stats, Data, Lockout = ns.Run, ns.Stats, ns.Data, ns.Lockout
 
 local View = {}
 ns.View = View
@@ -134,10 +135,16 @@ end
 function View.SessionInfo(db, now)
 	local list = {}
 	for _, session in ipairs(Stats.Sessions(db, now)) do
+		local rate = ""
+		if session.stats.runs >= 2 then
+			local pace = Lockout.Pace(db, session.id, now)
+			rate = (pace.perHour and (", " .. string.format("%.1f", pace.perHour) .. "/hr") or "")
+				.. (pace.capped and ", capped" or "")
+		end
 		list[#list + 1] = {
 			id = session.id,
 			label = Date("%b %d %H:%M", session.startAt) .. ", " .. ns.Count(session.stats.runs, "run")
-				.. (session.live and " (now)" or ""),
+				.. rate .. (session.live and " (now)" or ""),
 		}
 	end
 	list[#list + 1] = { id = "all", label = "All time" }
@@ -184,10 +191,64 @@ local function Bar(run)
 	return bar
 end
 
+-- The instance cap for the panel: used / capped / nextAt, five pips (the oldest
+-- used slot drains, so it carries how full it still is) and the tooltip text.
+local function PanelLockout(db, now, char)
+	local state = Lockout.State(db, now, char)
+	local pips = {}
+	for i = 1, Lockout.LIMIT do
+		if i > state.used then
+			pips[i] = { state = "free", fill = 0 }
+		elseif i == 1 then
+			pips[i] = { state = "drain", fill = (state.slots[1].freesAt - now) / Lockout.WINDOW }
+		else
+			pips[i] = { state = "used", fill = 1 }
+		end
+	end
+	local lines = {}
+	for i, slot in ipairs(state.slots) do
+		lines[i] = {
+			left = Date("%H:%M:%S", slot.at) .. " " .. slot.name,
+			right = "frees " .. Date("%H:%M:%S", slot.freesAt),
+		}
+	end
+	local foot
+	if state.capped then
+		foot = "Next run allowed at " .. Date("%H:%M:%S", state.nextAt)
+	elseif db.open then
+		foot = "This run " .. ns.Duration(now - db.open.startAt) .. " of " .. ns.Duration(Lockout.RHYTHM)
+	end
+	return {
+		used = state.used, capped = state.capped, nextAt = state.nextAt, pips = pips,
+		tip = {
+			title = "Instances this hour: " .. state.used .. " of " .. Lockout.LIMIT,
+			lines = lines, foot = foot,
+		},
+	}
+end
+
+-- The character the panel speaks for: the open run's, else `char` (the one
+-- logged in), else the latest run's.
+local function PanelChar(db, char)
+	if db.open then
+		return db.open.char
+	end
+	if char then
+		return char
+	end
+	local runs = Stats.Runs(db)
+	return runs[#runs] and runs[#runs].char
+end
+
 -- The glance panel. { empty = true } with no runs; outside a run only perHour
--- (and perHourValue, copper, for counting it up) and delta. split.best marks a
--- best time shown before any kill. runValue is runGold in copper.
-function View.Panel(db, now)
+-- (and perHourValue, copper, for counting it up), delta and lockout. split.best
+-- marks a best time shown before any kill. runValue is runGold in copper.
+-- lockout is the instance cap (PanelLockout); rhythm is how far the open run is
+-- through one 12-minute slot (not clamped); countdown is true while capped with
+-- no run in progress, when the panel shows the wait in place of the timer.
+-- `char` (optional) is the logged-in character, whose cap is shown when no run
+-- is open; an open run's character always wins.
+function View.Panel(db, now, char)
 	if #Stats.Runs(db) == 0 then
 		return { empty = true }
 	end
@@ -198,10 +259,16 @@ function View.Panel(db, now)
 		perHour = PerHour(s.marketPerHour), perHourValue = s.marketPerHour,
 		delta = Delta(s, all),
 	}
+	char = PanelChar(db, char)
+	if char then
+		p.lockout = PanelLockout(db, now, char)
+	end
 	local run = db.open
+	p.countdown = p.lockout and p.lockout.capped and (not run or not run.inside or run.clearAt ~= nil) or nil
 	if not run then
 		return p
 	end
+	p.rhythm = (now - run.startAt) / Lockout.RHYTHM
 	local number = 0
 	for i, mine in ipairs(Stats.Runs(db, run.session)) do
 		if mine == run then
@@ -329,8 +396,10 @@ end
 
 -- Overview, "where the gold came from": header = { perHour, delta, gold, est, runs,
 -- length }, sources and total (SourceRows), topItems (at most 3: id, name, q, n,
--- gold, value). `known` is the character's professions (see SourceRows). All time
--- has nothing to compare with, so no delta.
+-- gold, value), and pace = { perHour, avgCycle, capped, waited } (text; capped
+-- and waited nil when there were none), present only with 2 or more runs (see
+-- Lockout.Pace). `known` is the character's professions (see SourceRows). All
+-- time has nothing to compare with, so no delta.
 function View.Overview(db, now, sessionID, known)
 	local s = Stats.Compute(db, now, Scope(sessionID))
 	if s.runs == 0 then
@@ -345,7 +414,107 @@ function View.Overview(db, now, sessionID, known)
 		topItems = TopItems(s, 3),
 	}
 	v.sources, v.total = SourceRows(s, known)
+	if s.runs >= 2 then
+		local pace = Lockout.Pace(db, Scope(sessionID), now)
+		v.pace = {
+			perHour = pace.perHour and string.format("%.1f", pace.perHour) or "-",
+			avgCycle = ns.Duration(pace.avgCycle and math.floor(pace.avgCycle)),
+			capped = pace.capped and (pace.blocks .. "x") or nil,
+			waited = pace.waited > 0 and ns.Duration(pace.waited) or nil,
+		}
+	end
 	return v
+end
+
+local GRAPH_TITLE = {
+	run = "GOLD PER RUN", hour = "GOLD PER RUN, HOURLY", session = "GOLD PER RUN, BY SESSION",
+	day = "GOLD PER RUN, DAILY", week = "GOLD PER RUN, WEEKLY", month = "GOLD PER RUN, MONTHLY",
+}
+
+-- The point's name, also the group tooltip's title.
+local function GraphLabel(unit, point)
+	if unit == "run" then
+		return "#" .. point.index
+	elseif unit == "hour" then
+		return (Date("%I%p", point.at):lower():gsub("^0", ""))
+	elseif unit == "week" then
+		return "Week of " .. Date("%b %d", ns.Graph.Monday(point.at))
+	elseif unit == "month" then
+		return Date("%b", point.at)
+	end
+	return Date("%b %d", point.at) -- day, session
+end
+
+-- The short name under the x axis: the label, but a week loses its "Week of".
+local function GraphAxis(unit, point)
+	if unit == "week" then
+		return Date("%b %d", ns.Graph.Monday(point.at))
+	end
+	return point.label
+end
+
+local function GraphDrops(point)
+	local drops = {}
+	for i, d in ipairs(point.drops) do
+		drops[i] = { name = d.name, q = d.q, n = d.n }
+	end
+	return drops
+end
+
+-- Tooltip: { title, pairs = { { left, right, up? } }, drops }. `up` rides on the
+-- "vs your average" pair only.
+local function GraphTip(g, point, now)
+	local pairs_, title = {}
+	if g.unit == "run" then
+		local run = point.runs[1]
+		title = "Run #" .. point.index .. (point.open and " (open)" or "")
+		pairs_[1] = { "Gold", point.money }
+		pairs_[2] = { "Run time", (point.open and not run.clearAt) and "-" or ns.Duration(Run.Time(run, now)) }
+	else
+		title = point.label
+		pairs_[1] = { "Gold per run", point.money }
+		pairs_[2] = { "Runs", tostring(point.n) }
+	end
+	if g.avg and g.avg > 0 then
+		local ratio = point.value / g.avg - 1
+		pairs_[#pairs_ + 1] = { "vs your average", ns.Pct(ratio), ratio > 0 }
+	end
+	return { title = title, pairs = pairs_, drops = GraphDrops(point) }
+end
+
+-- The gold-per-run graph: the Graph model with text added. Graph fields (unit, avg,
+-- lo, hi, capped, best, points[].value / spike / epic / over / open) are kept for
+-- drawing. Adds title, bestText, avgText (nil without an average), switchable (panel:
+-- the session has more runs than the panel shows) and per point label, axis (the
+-- short x-axis label), money, above (nil without an average) and tip. `panel`
+-- ignores sessionID for the default session; `all` makes the panel show every run.
+function View.Graph(db, now, sessionID, panel, all)
+	if panel then
+		sessionID = View.DefaultSession(db)
+		if sessionID == "all" then
+			return { empty = true }
+		end
+	end
+	local g = ns.Graph.Points(db, now, { session = Scope(sessionID), panel = panel, all = all })
+	if #g.points == 0 then
+		return { empty = true }
+	end
+	g.title = GRAPH_TITLE[g.unit]
+	g.bestText = Money(g.points[g.best].value)
+	g.avgText = g.avg and Money(g.avg) or nil
+	if panel then
+		g.switchable = #Stats.Runs(db, Scope(sessionID)) > ns.Graph.PANEL_RUNS
+	end
+	for _, point in ipairs(g.points) do
+		point.label = GraphLabel(g.unit, point)
+		point.axis = GraphAxis(g.unit, point)
+		point.money = Money(point.value)
+		if g.avg then
+			point.above = point.value >= g.avg
+		end
+		point.tip = GraphTip(g, point, now)
+	end
+	return g
 end
 
 local function Priced(entry)
@@ -412,7 +581,8 @@ local function Chart(db, runs)
 end
 
 -- Runs: columns (route boss names) and rows = { id, number, char, started, time,
--- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open },
+-- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open,
+-- cycle / waited (text) and cycleValue / timeValue (seconds, nil when unknown) },
 -- killTimes (the latest run against the fastest clear, see VsBest) and chart.
 function View.Runs(db, now, sessionID)
 	local runs, route = Stats.Runs(db, Scope(sessionID)), Route(db)
@@ -421,6 +591,7 @@ function View.Runs(db, now, sessionID)
 	for i, id in ipairs(route) do
 		v.columns[i] = Short(id)
 	end
+	local pace = Lockout.Pace(db, Scope(sessionID), now)
 	local fastest = FastestClear(runs)
 	local stamp = sessionID == "all" and "%b %d %H:%M" or "%H:%M"
 	for i, run in ipairs(runs) do
@@ -434,9 +605,19 @@ function View.Runs(db, now, sessionID)
 			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
 			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
 			best = run == fastest, open = run == db.open,
+			cycle = ns.Duration(pace.cycles[run.id]), cycleValue = pace.cycles[run.id],
+			timeValue = Run.Time(run, now),
+			waited = pace.waits[run.id] and ("waited " .. ns.Duration(pace.waits[run.id])) or nil,
 		}
 	end
 	return v
+end
+
+-- "Me, Dec 18, 1:02:00, 5.4 runs/hr"; the rate is left off when it can't be worked out.
+local function BestSessionSub(db, b, now)
+	local sub = (b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed)
+	local perHour = Lockout.Pace(db, b.id, now).perHour
+	return perHour and (sub .. ", " .. string.format("%.1f", perHour) .. " runs/hr") or sub
 end
 
 -- Records (all time): rows = { key, label, value, sub, q }, fights per route boss
@@ -452,8 +633,7 @@ function View.Records(db, now)
 		rows = {
 			{
 				key = "bestSession", label = "Best session", value = b and PerHour(b.perHour) or "-",
-				sub = b and ((b.char or "?") .. ", " .. Date("%b %d", b.startAt) .. ", " .. ns.Duration(b.elapsed))
-					or "Needs 30 minutes and 3 runs",
+				sub = b and BestSessionSub(db, b, now) or "Needs 30 minutes and 3 runs",
 			},
 			{
 				key = "fastestClear", label = "Fastest clear", value = ns.Duration(clear and clear.time),

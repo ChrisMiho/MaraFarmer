@@ -58,6 +58,7 @@ read_globals = {
 	"PlaySound",
 	"ResetInstances",
 	"STANDARD_TEXT_FONT",
+	"TRANSFER_ABORT_TOO_MANY_INSTANCES",
 	"UIParent",
 	"UISpecialFrames",
 	"UnitFactionGroup",

@@ -3,8 +3,12 @@ local _, ns = ...
 -- The window: five tabs (Overview, Loot, Runs, Records, Career) for the session
 -- picked in the header's dropdown, or all time (Records and Career always cover
 -- all time, so the dropdown dims on them). Overview answers "where did my gold come
--- from"; Runs holds the kill times and gold per run above the table. Opened from the panel's button,
--- /mf full or /mf history; it replaced the old History window.
+-- from" and ends with the gold-per-run graph (src/Chart.lua); Runs holds the kill
+-- times and gold per run above the table. Opened from the panel's button,
+-- /mf full or /mf history; it replaced the old History window. Overview shows a
+-- pace row (runs an hour against the cap of 5, average cycle, capped, waited) once
+-- the session has two runs; Runs has a Cycle column (start to next start) and an
+-- amber "waited" mark (a watch icon and m:ss) after the run number; Records' best session carries runs/hr.
 --
 -- Everything shown comes from src/View.lua, which is tested; this file only places
 -- text and textures, so it is proven in game only. Colours come from the active
@@ -24,6 +28,12 @@ local _, ns = ...
 local View, Theme, Anim = ns.View, ns.Theme, ns.Anim
 local Kit = ns.UI.Kit
 local Text, Solid, Ink, Fill, FillAll, Code = Kit.Text, Kit.Solid, Kit.Ink, Kit.Fill, Kit.FillAll, Kit.Code
+
+-- Amber for "waited": a pause the lockout asked for, not a fault. The Runs mark
+-- is a small pocket-watch icon (the game font has no hourglass glyph).
+local WAITED = { 1, 0.70, 0.28 }
+local WAIT_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
+local WAIT_ICON_SIZE = 9
 
 local Window = {}
 ns.Window = Window
@@ -332,6 +342,29 @@ local function OverviewHeader(pane, db, h)
 	return 40
 end
 
+-- The pace row under the header: "PACE", runs an hour against the cap of 5, the
+-- average cycle and, when there were any, the times capped and the wait. Nothing
+-- under two runs (v.pace is nil), so it takes no room then.
+local function PaceRow(pane, y, p)
+	local label = Get(pane, "ovPaceLabel", Label(9))
+	At(pane, label, 0, y + 2)
+	label:SetText("PACE")
+	Ink(label, theme.accent2)
+	local line = Get(pane, "ovPace", Label(11, "LEFT"))
+	At(pane, line, 36, y)
+	local muted = Code(theme.muted)
+	local text = p.perHour .. " runs/hr " .. muted .. "(cap 5)|r" .. muted .. "  -  |ravg cycle " .. p.avgCycle
+	if p.capped then
+		text = text .. muted .. "  -  |rcapped " .. p.capped
+	end
+	if p.waited then
+		text = text .. muted .. "  -  |r" .. Code(WAITED) .. "waited " .. p.waited .. "|r"
+	end
+	line:SetText(text)
+	Ink(line, theme.text)
+	return y + 16
+end
+
 -- x, width, justify of a source row's cells: name (after the colour dot), share,
 -- gold and gold per hour. The bar sits between the name and the share.
 local SOURCE_COLUMNS = { { 14, 100, "LEFT" }, { BAR_X + BAR_W + 4, 40 }, { 362, 80 }, { 446, 90 } }
@@ -469,18 +502,64 @@ local function TopItems(pane, y, items)
 	return y + 32
 end
 
+-- The gold-per-run graph under the sources: a title, best and average on the
+-- right, then the chart down to the foot of the view. The chart frame is not
+-- pooled, so it is hidden here when there is nothing to draw. It draws in only
+-- when what it shows changes (pane.chartKey, cleared when the tab or the session
+-- is picked); the 0.5 s redraws from loot just repaint it.
+local function RunGraph(pane, db, now, y)
+	pane.chart = pane.chart or ns.Chart.New(pane.content, "full")
+	local g = View.Graph(db, now, selected, false)
+	if g.empty then
+		pane.chart:Clear()
+		pane.chart.frame:Hide()
+		pane.chartKey = nil
+		return y
+	end
+	local title = Get(pane, "ovGraphTitle", Label(9))
+	At(pane, title, 0, y)
+	title:SetText(g.title)
+	Ink(title, theme.accent)
+	local stats = Get(pane, "ovGraphStats", Label(9, "RIGHT"))
+	At(pane, stats, INNER - 260, y)
+	stats:SetWidth(260)
+	local text = "best " .. Code(theme.money.gold) .. g.bestText .. "|r"
+	if g.avgText then
+		text = text .. "  avg " .. g.avgText
+	end
+	stats:SetText(text)
+	Ink(stats, theme.muted)
+	-- Down to the foot of the view: the 4 px under the chart here and the 4 under
+	-- the pane (Draw.overview) are taken off, so it fits without scrolling.
+	local height = math.max(120, VIEW - (y + 14) - 8)
+	At(pane, pane.chart.frame, 0, y + 14)
+	local key = selected .. ":" .. #g.points .. ":" .. g.unit
+	pane.chart:Draw(g, INNER, height, key ~= pane.chartKey)
+	pane.chartKey = key
+	return y + 14 + height + 4
+end
+
 function Draw.overview(pane, db, now)
 	local me = ns.Call(UnitName, "player")
 	local v = View.Overview(db, now, selected, me and db.profs[me])
 	if v.empty then
+		if pane.chart then
+			pane.chart:Clear()
+			pane.chart.frame:Hide()
+			pane.chartKey = nil
+		end
 		return v, 0
 	end
 	local y = OverviewHeader(pane, db, v.header)
+	if v.pace then
+		y = PaceRow(pane, y, v.pace)
+	end
 	y = Section(pane, y, "Where it came from")
 	y = Sources(pane, y, v.sources)
 	if #v.topItems > 0 then
 		y = TopItems(pane, y, v.topItems)
 	end
+	y = RunGraph(pane, db, now, y)
 	return v, y + 4
 end
 
@@ -790,15 +869,24 @@ local function RunTip(r)
 	if not r.cleared then
 		TipLine("Not cleared: the time runs to the last kill or the exit")
 	end
+	if r.cycleValue and r.timeValue then
+		TipPair("Cycle", r.cycle .. " (run " .. r.time .. " + between "
+			.. ns.Duration(math.max(0, r.cycleValue - r.timeValue)) .. ")")
+	end
+	if r.waited then
+		TipLine(r.waited, WAITED)
+	end
 	if r.est then
 		TipLine("Gold includes auction prices (est)")
 	end
 end
 
--- Run, started and time, a column per route boss, then gold and deaths.
+-- Run, started, time and cycle, a column per route boss, then gold and deaths.
 local function RunColumns(names)
-	local columns = { { 12, 66, "LEFT", "Run" }, { 80, 78, "LEFT", "Started" }, { 158, 52, nil, "Time" } }
-	local from, to = 214, 412
+	local columns = {
+		{ 12, 60, "LEFT", "Run" }, { 74, 78, "LEFT", "Started" }, { 154, 44, nil, "Time" }, { 200, 44, nil, "Cycle" },
+	}
+	local from, to = 246, 412
 	local width = (to - from) / math.max(1, #names)
 	for i, name in ipairs(names) do
 		columns[#columns + 1] = { math.floor(from + (i - 1) * width), math.floor(width) - 4, nil, name }
@@ -833,6 +921,12 @@ function Draw.runs(pane, db, now)
 			row.mark:SetSize(6, 6)
 			row.mark:SetPoint("LEFT", row, "LEFT", 2, 0)
 			row.badge = Text(row, 9)
+			row.waitIcon = row:CreateTexture(nil, "ARTWORK")
+			row.waitIcon:SetSize(WAIT_ICON_SIZE, WAIT_ICON_SIZE)
+			row.waitIcon:SetTexture(WAIT_ICON)
+			row.waitIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92) -- trim the icon's border
+			row.wait = Text(row, 9)
+			row.wait:SetPoint("LEFT", row.waitIcon, "RIGHT", 2, 0)
 		end
 		local cells = row.cells
 		cells[1]:SetText(r.number)
@@ -849,19 +943,37 @@ function Draw.runs(pane, db, now)
 			row.badge:SetText("")
 			Ink(cells[1], theme.money.gold)
 		end
+		-- The watch icon and m:ss after the number (and the badge); the tooltip has the
+		-- full wording. Left off where the two would run into Started.
+		local waitAt = badgeAt
+		if row.badge:GetText() ~= "" then
+			waitAt = waitAt + row.badge:GetStringWidth() + 5
+		end
+		row.waitIcon:ClearAllPoints()
+		row.waitIcon:SetPoint("LEFT", row, "LEFT", waitAt, 0)
+		row.wait:SetText(r.waited and (r.waited:gsub("^waited ", "")) or "")
+		Ink(row.wait, WAITED)
+		local shown = r.waited ~= nil
+		if shown and waitAt + WAIT_ICON_SIZE + 2 + row.wait:GetStringWidth() > columns[2][1] - 2 then
+			row.wait:SetText("")
+			shown = false
+		end
+		row.waitIcon:SetShown(shown)
 		cells[2]:SetText(r.started)
 		Ink(cells[2], theme.muted)
 		cells[3]:SetText(r.time)
 		Ink(cells[3], r.cleared and theme.text or theme.muted)
+		cells[4]:SetText(r.cycle)
+		Ink(cells[4], theme.muted)
 		for j = 1, splits do
-			cells[3 + j]:SetText(r.splits[j])
+			cells[4 + j]:SetText(r.splits[j])
 			if r.splits[j] == "-" then
-				Ink(cells[3 + j], theme.muted)
+				Ink(cells[4 + j], theme.muted)
 			end
 		end
-		cells[4 + splits]:SetText(r.gold .. (r.est and (" " .. Code(theme.muted) .. "est|r") or ""))
-		cells[5 + splits]:SetText(r.deaths)
-		Ink(cells[5 + splits], r.deaths ~= "0" and theme.neg or theme.muted)
+		cells[5 + splits]:SetText(r.gold .. (r.est and (" " .. Code(theme.muted) .. "est|r") or ""))
+		cells[6 + splits]:SetText(r.deaths)
+		Ink(cells[6 + splits], r.deaths ~= "0" and theme.neg or theme.muted)
 		row.tip, row.data = RunTip, r
 		y = y + ROW
 	end
@@ -1153,9 +1265,11 @@ local function DrawPane(db, now)
 end
 
 -- The cached View.SessionInfo, worked out again when forced or when the session,
--- the number of runs or the open run has changed (each changes the list's labels).
+-- the number of runs, the open run or the number of cap blocks has changed (each
+-- changes the list's labels: a block adds ", capped").
 local function Sessions(db, now, force)
 	local key = tostring(db.session and db.session.id) .. ":" .. #db.runs .. ":" .. tostring(db.open and db.open.id)
+		.. ":" .. #(db.blocks or {})
 	if force or not sessions or key ~= sessionsKey then
 		sessions, sessionsKey = View.SessionInfo(db, now), key
 	end
@@ -1216,6 +1330,7 @@ function Window.Select(key)
 		pane.scroll:SetShown(k == key)
 	end
 	local pane = Pane(key)
+	pane.chartKey = nil -- the Overview graph draws in each time its tab is shown
 	pane.scroll:Show()
 	DrawTabs()
 	Redraw()
@@ -1226,6 +1341,7 @@ end
 
 local function Choose(id)
 	selected = id
+	Pane(current).chartKey = nil
 	Sessions(ns.db, ns.Now(), true)
 	Redraw()
 	Anim.FadeIn(Pane(current).scroll, FADE, 4)

@@ -17,11 +17,15 @@ ns.defaults = {
 		shown = true, auto = true, rx = 620, ry = 260,
 		reduceMotion = false, locked = false, clickThrough = false,
 		toasts = true, tab = "overview", settingsTab = "look",
+		graph = true, graphAll = false, -- the panel graph: unfolded, and the last 12 runs
 	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
 	sounds = { on = true, good = 100, great = 20000, version = 3 },
 	useAuction = true, -- value drops at Auctionator's price when it beats the vendor
+	instances = {},    -- { at, char, name }: other dungeons entered (see src/Lockout.lua)
+	blocks = {},       -- { at, char }: times the game said the hourly cap was reached
+	lastInstance = {}, -- [character] = name of the last other dungeon entered
 	junk = {},         -- grey item ids looted in the instance (see src/Junk.lua)
 	junkKeep = 10000,  -- never destroy a grey stack worth this much copper at auction
 	-- route is filled from Data.defaultRoute on first load; an emptied route is kept
@@ -342,6 +346,7 @@ ns.On("ADDON_LOADED", function(name)
 end)
 
 ns.On("PLAYER_LOGIN", function()
+	ns.Lockout.Prune(ns.db, ns.Now())
 	if ns.db.hud.shown then
 		ns.UI.Show()
 	end

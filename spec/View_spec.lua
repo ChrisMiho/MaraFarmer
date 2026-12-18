@@ -371,4 +371,303 @@ describe("View", function()
 		assert.same({ 5000, 50000 }, { View.Thresholds(5000, 20000, "great", 50000) })
 		assert.same({ 0, 0 }, { View.Thresholds(5000, 20000, "great", 0) })
 	end)
+	describe("Graph", function()
+		local D = os.date
+
+		-- `n` runs of 240s a day apart... one hour apart within a session.
+		local function runs(n, start, step, coin)
+			for i = 0, n - 1 do
+				clear(start + i * step, 240, coin or 10000)
+			end
+		end
+
+		-- `n` sessions `step` apart, two runs each.
+		local function sessions(n, step)
+			for i = 0, n - 1 do
+				clear(T + i * step, 240, 10000)
+				clear(T + i * step + 600, 240, 10000)
+			end
+		end
+
+		it("titles the graph by its unit", function()
+			runs(3, T, 600)
+			assert.equal("GOLD PER RUN", View.Graph(db, T + 5000, "all").title)
+			db = { runs = {} }
+			runs(25, T, 1900)
+			assert.equal("GOLD PER RUN, HOURLY", View.Graph(db, T + 50000, View.DefaultSession(db)).title)
+			db = { runs = {} }
+			sessions(12, 3 * 3600)
+			local g = View.Graph(db, T + 90 * 3600, "all")
+			assert.equal("GOLD PER RUN, BY SESSION", g.title)
+		end)
+
+		it("titles the day, week and month rungs", function()
+			local DAY = 86400
+			for i = 0, 24 do clear(T + i * DAY / 2, 240, 10000) end
+			assert.equal("GOLD PER RUN, DAILY", View.Graph(db, T + 60 * DAY, "all").title)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * DAY * 2, 240, 10000) end
+			assert.equal("GOLD PER RUN, WEEKLY", View.Graph(db, T + 100 * DAY, "all").title)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * DAY * 8, 240, 10000) end
+			assert.equal("GOLD PER RUN, MONTHLY", View.Graph(db, T + 400 * DAY, "all").title)
+		end)
+
+		it("labels points by unit", function()
+			runs(3, T, 600)
+			local g = View.Graph(db, T + 5000, "all")
+			assert.equal("#3", g.points[3].label)
+			assert.equal("#3", g.points[3].axis)
+			db = { runs = {} }
+			runs(25, T, 1900)
+			g = View.Graph(db, T + 50000, View.DefaultSession(db))
+			assert.equal("hour", g.unit)
+			local want = D("%I%p", g.points[1].at):lower():gsub("^0", "")
+			assert.equal(want, g.points[1].label)
+			db = { runs = {} }
+			sessions(12, 3 * 3600)
+			g = View.Graph(db, T + 90 * 3600, "all")
+			assert.equal("session", g.unit)
+			assert.equal(D("%b %d", g.points[1].at), g.points[1].label)
+			db = { runs = {} }
+			for i = 0, 24 do clear(T + i * 86400 / 2, 240, 10000) end
+			g = View.Graph(db, T + 60 * 86400, "all")
+			assert.equal("day", g.unit)
+			assert.equal(D("%b %d", g.points[2].at), g.points[2].label)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * 86400 * 2, 240, 10000) end
+			g = View.Graph(db, T + 100 * 86400, "all")
+			assert.equal("Week of " .. D("%b %d", ns.Graph.Monday(g.points[1].at)), g.points[1].label)
+			-- The axis under a week is short; "Week of" stays for the tooltip.
+			assert.equal(D("%b %d", ns.Graph.Monday(g.points[1].at)), g.points[1].axis)
+			assert.equal(g.points[1].label, g.points[1].tip.title)
+			db = { runs = {} }
+			for i = 0, 40 do clear(T + i * 86400 * 8, 240, 10000) end
+			g = View.Graph(db, T + 400 * 86400, "all")
+			assert.equal(D("%b", g.points[1].at), g.points[1].label)
+		end)
+
+		it("tells a run tooltip", function()
+			clear(T, 240, 10000)
+			clear(T + 1000, 240, 10000)
+			clear(T + 2000, 240, 40000)
+			clear(T + 3000, 240, 10000)
+			local g = View.Graph(db, T + 4000, "all")
+			local tip = g.points[3].tip
+			assert.equal("Run #3", tip.title)
+			assert.equal("Gold", tip.pairs[1][1])
+			assert.equal(g.points[3].money, tip.pairs[1][2])
+			assert.same({ "Run time", "4:00" }, { tip.pairs[2][1], tip.pairs[2][2] })
+			local avg = g.avg
+			local want = ns.Pct(g.points[3].value / avg - 1)
+			assert.same({ "vs your average", want, true }, tip.pairs[3])
+			assert.is_true(g.points[3].above)
+			assert.is_false(g.points[1].above)
+			assert.same({ "Blue Sword", 3, 1 }, { tip.drops[1].name, tip.drops[1].q, tip.drops[1].n })
+		end)
+
+		it("marks an open run and has no vs pair without an average", function()
+			Run.Enter(db, T, "Me", false)
+			local g = View.Graph(db, T + 60, "all")
+			local p = g.points[1]
+			assert.equal("Run #1 (open)", p.tip.title)
+			assert.equal("-", p.tip.pairs[2][2])
+			assert.equal(2, #p.tip.pairs)
+			assert.is_nil(g.avgText)
+			assert.is_nil(p.above)
+		end)
+
+		it("tells a group tooltip", function()
+			sessions(12, 3 * 3600)
+			local g = View.Graph(db, T + 90 * 3600, "all")
+			local p = g.points[2]
+			assert.equal(p.label, p.tip.title)
+			assert.equal("Gold per run", p.tip.pairs[1][1])
+			assert.same({ "Runs", "2" }, { p.tip.pairs[2][1], p.tip.pairs[2][2] })
+			assert.equal("vs your average", p.tip.pairs[3][1])
+			assert.equal("Blue Sword", p.tip.drops[1].name)
+		end)
+
+		it("follows the default session for the panel and knows when it can switch", function()
+			runs(12, T, 600)
+			local g = View.Graph(db, T + 9000, nil, true, false)
+			assert.is_false(g.switchable)
+			assert.equal(12, #g.points)
+			db = { runs = {} }
+			runs(13, T, 600)
+			g = View.Graph(db, T + 9000, nil, true, false)
+			assert.is_true(g.switchable)
+			assert.equal(12, #g.points)
+			assert.equal(13, #View.Graph(db, T + 9000, nil, true, true).points)
+		end)
+
+		it("is empty with no runs", function()
+			assert.is_true(View.Graph(db, T, "all").empty)
+			assert.is_true(View.Graph(db, T, nil, true).empty)
+		end)
+	end)
+
+	describe("lockout and pace", function()
+		local L = os.time({ year = 2026, month = 1, day = 5, hour = 20 })
+		local TONIGHT = { 0, 907, 1728, 2554, 3330 }
+
+		local function quick(startAt, char)
+			Run.Enter(db, startAt, char or "Me", false)
+			Run.Money(db, startAt + 60, 1000, false)
+			Run.Leave(db, startAt + 90)
+			Run.Finish(db)
+		end
+
+		local function tonight()
+			for _, offset in ipairs(TONIGHT) do
+				quick(L + offset)
+			end
+		end
+
+		it("panel lockout shows the cap, the draining pip and the next time", function()
+			tonight()
+			local p = View.Panel(db, L + 3400)
+			assert.equal(5, p.lockout.used)
+			assert.is_true(p.lockout.capped)
+			assert.equal(5, #p.lockout.pips)
+			assert.equal("drain", p.lockout.pips[1].state)
+			assert.is_near(200 / 3600, p.lockout.pips[1].fill, 1e-9)
+			for i = 2, 5 do
+				assert.equal("used", p.lockout.pips[i].state)
+			end
+			assert.equal("Instances this hour: 5 of 5", p.lockout.tip.title)
+			assert.equal(5, #p.lockout.tip.lines)
+			assert.equal(os.date("%H:%M:%S", L) .. " Maraudon", p.lockout.tip.lines[1].left)
+			assert.equal("frees " .. os.date("%H:%M:%S", L + 3600), p.lockout.tip.lines[1].right)
+			assert.equal("Next run allowed at " .. os.date("%H:%M:%S", L + 3600), p.lockout.tip.foot)
+			assert.is_true(p.countdown)
+		end)
+
+		it("panel lockout has free pips and no countdown below the cap", function()
+			quick(L)
+			local p = View.Panel(db, L + 200)
+			assert.equal(1, p.lockout.used)
+			assert.equal("drain", p.lockout.pips[1].state)
+			assert.equal("free", p.lockout.pips[2].state)
+			assert.is_nil(p.lockout.tip.foot)
+			assert.is_nil(p.countdown)
+		end)
+
+		it("panel countdown waits for the open run to be cleared", function()
+			for i = 1, 4 do
+				quick(L + TONIGHT[i])
+			end
+			Run.Enter(db, L + TONIGHT[5], "Me", false)
+			local p = View.Panel(db, L + 3400)
+			assert.is_true(p.lockout.capped)
+			assert.is_nil(p.countdown)
+			Run.BossKill(db, L + 3350, GIZLOCK, "Tinkerer Gizlock", route)
+			Run.BossKill(db, L + 3360, ROTGRIP, "Rotgrip", route)
+			Run.BossKill(db, L + 3380, PRINCESS, "Princess Theradras", route)
+			assert.is_true(View.Panel(db, L + 3400).countdown)
+		end)
+
+		it("panel rhythm is the open run's place in the 12 minutes", function()
+			for i = 1, 4 do
+				quick(L + TONIGHT[i])
+			end
+			Run.Enter(db, L + TONIGHT[5], "Me", false)
+			local p = View.Panel(db, L + TONIGHT[5] + 360)
+			assert.equal(0.5, p.rhythm)
+			assert.equal("This run 6:00 of 12:00", p.lockout.tip.foot)
+		end)
+
+		it("panel speaks for the logged-in character outside a run", function()
+			tonight()
+			quick(L + 3400, "Alt")
+			local p = View.Panel(db, L + 3500, "Me")
+			assert.equal(5, p.lockout.used)
+			assert.is_true(p.lockout.capped)
+			assert.equal(1, View.Panel(db, L + 3500).lockout.used) -- latest run's: Alt
+		end)
+
+		it("panel speaks for the open run's character over the one asked for", function()
+			tonight()
+			Run.Enter(db, L + 3400, "Alt", false)
+			assert.equal(1, View.Panel(db, L + 3500, "Me").lockout.used)
+		end)
+
+		it("panel has no rhythm outside a run", function()
+			tonight()
+			assert.is_nil(View.Panel(db, L + 4000).rhythm)
+		end)
+
+		it("overview pace gives runs an hour and the average cycle", function()
+			tonight()
+			local v = View.Overview(db, L + 4000, db.session.id, {})
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			assert.equal(string.format("%.1f", pace.perHour), v.pace.perHour)
+			assert.equal("13:52", v.pace.avgCycle)
+			assert.is_nil(v.pace.capped)
+			assert.is_nil(v.pace.waited)
+		end)
+
+		it("overview pace is absent under two runs", function()
+			quick(L)
+			assert.is_nil(View.Overview(db, L + 200, "all", {}).pace)
+		end)
+
+		it("runs show each cycle and the wait", function()
+			tonight()
+			ns.Lockout.Block(db, L + 3500, "Me")
+			quick(L + 3800)
+			local v = View.Runs(db, L + 4000, db.session.id)
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			for i = 1, 5 do
+				assert.equal(ns.Duration(pace.cycles[v.rows[i].id]), v.rows[i].cycle)
+			end
+			assert.equal("-", v.rows[6].cycle)
+			assert.is_nil(v.rows[5].waited)
+			assert.equal(pace.cycles[v.rows[1].id], v.rows[1].cycleValue)
+			assert.is_truthy(v.rows[1].timeValue)
+			assert.is_nil(v.rows[6].cycleValue)
+			assert.equal("waited 5:00", v.rows[6].waited)
+		end)
+
+		it("session label carries the rate, and capped only with a block", function()
+			tonight()
+			local pace = ns.Lockout.Pace(db, db.session.id, L + 4000)
+			local rate = ", " .. string.format("%.1f", pace.perHour) .. "/hr"
+			local label = View.SessionInfo(db, L + 4000).list[1].label
+			assert.is_truthy(label:find("5 runs" .. rate, 1, true))
+			assert.is_nil(label:find("capped", 1, true))
+			ns.Lockout.Block(db, L + 3500, "Me")
+			label = View.SessionInfo(db, L + 4000).list[1].label
+			assert.is_truthy(label:find("5 runs" .. rate .. ", capped", 1, true))
+		end)
+
+		it("session label has no rate for one run", function()
+			quick(L)
+			assert.is_nil(View.SessionInfo(db, L + 200).list[1].label:find("/hr", 1, true))
+		end)
+
+		it("records best session ends with runs an hour", function()
+			for i = 0, 3 do
+				clear(L + i * 700, 240, 5000)
+			end
+			local r = View.Records(db, L + 4000)
+			assert.is_truthy(r.rows[1].sub:find(" runs/hr$"))
+		end)
+
+		it("records best session leaves the rate off when there is none", function()
+			for i = 0, 3 do
+				clear(L + i * 700, 240, 5000)
+			end
+			local real = ns.Lockout.Pace
+			ns.Lockout.Pace = function(...)
+				local p = real(...)
+				p.perHour = nil
+				return p
+			end
+			local r = View.Records(db, L + 4000)
+			ns.Lockout.Pace = real
+			assert.is_nil(r.rows[1].sub:find("runs/hr", 1, true))
+			assert.is_nil(r.rows[1].sub:find("0.0", 1, true))
+		end)
+	end)
 end)

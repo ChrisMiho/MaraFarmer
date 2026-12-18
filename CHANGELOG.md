@@ -79,3 +79,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   and has quick picks: full clear, last boss only, none.
 - Removed: destroying greys automatically as you loot (the game only allows it on a
   click), and the crest shimmer.
+- A gold-per-run graph on Overview (grouped by hour, session, day, week or month on long
+  spans) with your average, luck spikes and epics marked, and a smaller one on the panel
+  showing your last 12 runs or the whole session, which folds away.
+- Instance cap on the panel: five pips for the instances you've entered this hour, a
+  12:00 rhythm bar under the header, and a countdown to your next free instance when
+  you're capped. Pace (runs per hour, cycle and waits) on Overview, Runs, the session list and
+  Records.

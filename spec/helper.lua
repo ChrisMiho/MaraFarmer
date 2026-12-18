@@ -20,6 +20,8 @@ function _G.LoadModel()
 	LoadAddonFile("src/Run.lua", ns)
 	LoadAddonFile("src/Stats.lua", ns)
 	LoadAddonFile("src/Career.lua", ns)
+	LoadAddonFile("src/Lockout.lua", ns)
+	LoadAddonFile("src/Graph.lua", ns)
 	LoadAddonFile("src/Theme.lua", ns)
 	LoadAddonFile("src/View.lua", ns)
 	return ns
