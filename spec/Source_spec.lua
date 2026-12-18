@@ -24,6 +24,63 @@ describe("Source", function()
 		}, bosses)
 	end
 
+	local twoBosses = { [13596] = "Rotgrip", [13601] = "Gizlock" }
+	local function twoBossWindow(now)
+		-- Item 17732 on Rotgrip, item 9999 on Gizlock; coin 300 Rotgrip, 100 Gizlock.
+		Source.Add(pool, now, {
+			{ item = 17732, sources = { { guid = "boss1", npc = 13596, quantity = 1 } } },
+			{ item = 9999, sources = { { guid = "boss2", npc = 13601, quantity = 1 } } },
+			{ sources = {
+				{ guid = "boss1", npc = 13596, quantity = 300 },
+				{ guid = "boss2", npc = 13601, quantity = 100 },
+			} },
+		}, twoBosses)
+	end
+
+	it("names the boss an item came from", function()
+		twoBossWindow(T)
+		local kind, npc = Source.ClaimItem(pool, T + 1, 9999, 1)
+		assert.equal("boss", kind)
+		assert.equal(13601, npc)
+	end)
+
+	it("splits boss coin by boss", function()
+		twoBossWindow(T)
+		local split = Source.ClaimCoin(pool, T + 1, 400)
+		assert.equal(300, split.bosses[13596])
+		assert.equal(100, split.bosses[13601])
+	end)
+
+	it("makes the boss parts of the coin add up exactly to split.boss", function()
+		local three = { [1] = "A", [2] = "B", [3] = "C" }
+		Source.Add(pool, T, { { sources = {
+			{ guid = "a", npc = 1, quantity = 1 },
+			{ guid = "b", npc = 2, quantity = 1 },
+			{ guid = "c", npc = 3, quantity = 1 },
+		} } }, three)
+		local split = Source.ClaimCoin(pool, T, 100)
+		assert.equal(100, split.boss)
+		assert.equal(100, split.bosses[1] + split.bosses[2] + split.bosses[3])
+	end)
+
+	it("gives no bosses field when no boss showed money", function()
+		Source.Add(pool, T, { { sources = { { guid = "mob1", npc = 13323, quantity = 50 } } } }, bosses)
+		assert.is_nil(Source.ClaimCoin(pool, T, 50).bosses)
+		assert.is_nil(Source.ClaimCoin(pool, T, 50).bosses)
+	end)
+
+	it("names a boss for a shared stack, and forgets boss bookkeeping with the window", function()
+		window(T)
+		local kind, npc = Source.ClaimItem(pool, T + 1, 4306, 2)
+		assert.equal("boss", kind)
+		assert.equal(13596, npc)
+		local _, none = Source.ClaimItem(pool, T + 1, 4306, 2)
+		assert.is_nil(none)
+		twoBossWindow(T)
+		local split = Source.ClaimCoin(pool, T + Source.WINDOW + 1, 400)
+		assert.is_nil(split.bosses)
+	end)
+
 	it("gives an item to the corpse the window showed it on", function()
 		window(T)
 		assert.equal("boss", Source.ClaimItem(pool, T + 1, 17732, 1))
@@ -38,7 +95,8 @@ describe("Source", function()
 
 	it("splits coin in the proportions the window showed", function()
 		window(T)
-		assert.same({ boss = 600, mob = 200, pick = 0, box = 0, other = 0 }, Source.ClaimCoin(pool, T + 1, 800))
+		assert.same({ boss = 600, mob = 200, pick = 0, box = 0, other = 0, bosses = { [13596] = 600 } },
+			Source.ClaimCoin(pool, T + 1, 800))
 		-- Claimed: the next coin has nothing to go on.
 		assert.same({ boss = 0, mob = 0, pick = 0, box = 0, other = 50 }, Source.ClaimCoin(pool, T + 2, 50))
 	end)
