@@ -124,3 +124,78 @@ function Lockout.Prune(db, now)
 		instances[i] = entry
 	end
 end
+
+-- The earliest block for `char` strictly between two times, or nil.
+local function BlockBetween(blocks, char, from, to)
+	local found
+	for _, block in ipairs(blocks) do
+		if block.char == char and block.at > from and block.at < to then
+			if not found or block.at < found.at then
+				found = block
+			end
+		end
+	end
+	return found
+end
+
+-- The rhythm of a session (or of every session when `sessionID` is nil):
+-- a cycle is the gap between two run starts in the same session, and a run
+-- waited when the game refused its character an entry between the previous
+-- run's start and its own. `blocks` counts the distinct blocks that explain a
+-- wait, plus blocks for the last run's character after its start and up to the
+-- session's end (or `now` while it is still open): a block the player is still
+-- waiting out has no next run yet. Cycles and waits never cross a session.
+function Lockout.Pace(db, sessionID, now)
+	local blocks = List(db, "blocks")
+	local pace = { cycles = {}, waits = {}, blocks = 0, waited = 0 }
+	local order, bySession = {}, {}
+	for _, run in ipairs(ns.Stats.Runs(db, sessionID)) do
+		if run.startAt then
+			local id = run.session
+			if not bySession[id] then
+				bySession[id] = {}
+				order[#order + 1] = id
+			end
+			local list = bySession[id]
+			list[#list + 1] = run
+		end
+	end
+
+	local total, count = 0, 0
+	local counted = {}
+	for _, id in ipairs(order) do
+		local list = bySession[id]
+		for i, run in ipairs(list) do
+			local previous = list[i - 1]
+			if previous then
+				local cycle = run.startAt - previous.startAt
+				pace.cycles[previous.id] = cycle
+				total, count = total + cycle, count + 1
+				local block = BlockBetween(blocks, run.char, previous.startAt, run.startAt)
+				if block then
+					pace.waits[run.id] = run.startAt - block.at
+					pace.waited = pace.waited + pace.waits[run.id]
+					counted[block] = true
+				end
+			end
+		end
+		local last = list[#list]
+		local record = db.sessions and db.sessions[id]
+		local stop = record and record.endAt or now
+		for _, block in ipairs(blocks) do
+			if block.char == last.char and block.at > last.startAt and block.at <= stop then
+				counted[block] = true
+			end
+		end
+	end
+	for _ in pairs(counted) do
+		pace.blocks = pace.blocks + 1
+	end
+
+	pace.capped = pace.blocks > 0
+	pace.avgCycle = count > 0 and total / count or nil
+	local stats = ns.Stats.Compute(db, now, sessionID, { noLoot = true })
+	pace.runs = stats.runs
+	pace.perHour = stats.elapsed > 0 and stats.runs / (stats.elapsed / 3600) or nil
+	return pace
+end
