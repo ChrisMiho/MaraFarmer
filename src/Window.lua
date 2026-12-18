@@ -7,7 +7,7 @@ local _, ns = ...
 -- /mf full or /mf history; it replaced the old History window. Overview shows a
 -- pace row (runs an hour against the cap of 5, average cycle, capped, waited) once
 -- the session has two runs; Runs has a Cycle column (start to next start) and an
--- amber "waited" mark after the run number; Records' best session carries runs/hr.
+-- amber "waited" mark (a watch icon and m:ss) after the run number; Records' best session carries runs/hr.
 --
 -- Everything shown comes from src/View.lua, which is tested; this file only places
 -- text and textures, so it is proven in game only. Colours come from the active
@@ -28,8 +28,11 @@ local View, Theme, Anim = ns.View, ns.Theme, ns.Anim
 local Kit = ns.UI.Kit
 local Text, Solid, Ink, Fill, FillAll, Code = Kit.Text, Kit.Solid, Kit.Ink, Kit.Fill, Kit.FillAll, Kit.Code
 
--- Amber for "waited": a pause the lockout asked for, not a fault.
+-- Amber for "waited": a pause the lockout asked for, not a fault. The Runs mark
+-- is a small pocket-watch icon (the game font has no hourglass glyph).
 local WAITED = { 1, 0.70, 0.28 }
+local WAIT_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
+local WAIT_ICON_SIZE = 9
 
 local Window = {}
 ns.Window = Window
@@ -916,7 +919,12 @@ function Draw.runs(pane, db, now)
 			row.mark:SetSize(6, 6)
 			row.mark:SetPoint("LEFT", row, "LEFT", 2, 0)
 			row.badge = Text(row, 9)
+			row.waitIcon = row:CreateTexture(nil, "ARTWORK")
+			row.waitIcon:SetSize(WAIT_ICON_SIZE, WAIT_ICON_SIZE)
+			row.waitIcon:SetTexture(WAIT_ICON)
+			row.waitIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92) -- trim the icon's border
 			row.wait = Text(row, 9)
+			row.wait:SetPoint("LEFT", row.waitIcon, "RIGHT", 2, 0)
 		end
 		local cells = row.cells
 		cells[1]:SetText(r.number)
@@ -933,19 +941,22 @@ function Draw.runs(pane, db, now)
 			row.badge:SetText("")
 			Ink(cells[1], theme.money.gold)
 		end
-		-- The hourglass and m:ss after the number (and the badge); the tooltip has the full wording.
-		-- Left off where it would run into Started.
+		-- The watch icon and m:ss after the number (and the badge); the tooltip has the
+		-- full wording. Left off where the two would run into Started.
 		local waitAt = badgeAt
 		if row.badge:GetText() ~= "" then
 			waitAt = waitAt + row.badge:GetStringWidth() + 5
 		end
-		row.wait:ClearAllPoints()
-		row.wait:SetPoint("LEFT", row, "LEFT", waitAt, 0)
-		row.wait:SetText(r.waited and (r.waited:gsub(" waited", "")) or "")
+		row.waitIcon:ClearAllPoints()
+		row.waitIcon:SetPoint("LEFT", row, "LEFT", waitAt, 0)
+		row.wait:SetText(r.waited and (r.waited:gsub("^waited ", "")) or "")
 		Ink(row.wait, WAITED)
-		if r.waited and waitAt + row.wait:GetStringWidth() > columns[2][1] - 2 then
+		local shown = r.waited ~= nil
+		if shown and waitAt + WAIT_ICON_SIZE + 2 + row.wait:GetStringWidth() > columns[2][1] - 2 then
 			row.wait:SetText("")
+			shown = false
 		end
+		row.waitIcon:SetShown(shown)
 		cells[2]:SetText(r.started)
 		Ink(cells[2], theme.muted)
 		cells[3]:SetText(r.time)
@@ -1059,9 +1070,11 @@ local function DrawPane(db, now)
 end
 
 -- The cached View.SessionInfo, worked out again when forced or when the session,
--- the number of runs or the open run has changed (each changes the list's labels).
+-- the number of runs, the open run or the number of cap blocks has changed (each
+-- changes the list's labels: a block adds ", capped").
 local function Sessions(db, now, force)
 	local key = tostring(db.session and db.session.id) .. ":" .. #db.runs .. ":" .. tostring(db.open and db.open.id)
+		.. ":" .. #(db.blocks or {})
 	if force or not sessions or key ~= sessionsKey then
 		sessions, sessionsKey = View.SessionInfo(db, now), key
 	end
