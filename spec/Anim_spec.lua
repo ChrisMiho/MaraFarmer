@@ -59,4 +59,22 @@ describe("Anim", function()
 	it("treats a missing setting as motion on", function()
 		assert.is_false(Anim.Reduced())
 	end)
+
+	it("springs past the target once and settles on it", function()
+		local pos, vel, done, over = 0, 0, false, false
+		for _ = 1, 200 do
+			pos, vel, done = Anim.Spring(pos, vel, 100, 1 / 60)
+			if pos > 100 then over = true end
+			if done then break end
+		end
+		assert.is_true(over)
+		assert.is_true(done)
+		assert.equal(100, pos)
+	end)
+
+	it("approaches a target and lands on it", function()
+		local v = 10
+		for _ = 1, 120 do v = Anim.Approach(v, 50, 1 / 60, 7) end
+		assert.equal(50, v)
+	end)
 end)
