@@ -828,6 +828,14 @@ local function BuildRibbon()
 	band.text = Text(band, 13, "CENTER")
 	band.text:SetPoint("CENTER")
 	band:Hide()
+	-- The opening light crosses the header crest: a clipped square over it.
+	local clip = CreateFrame("Frame", nil, frame)
+	clip:SetAllPoints(w.box)
+	clip:SetFrameLevel(frame:GetFrameLevel() + 21)
+	pcall(clip.SetClipsChildren, clip, true)
+	band.glint = Shine(clip, 16, 18, 0.8)
+	band.glint:SetPoint("RIGHT", clip, "LEFT")
+	band.glintAnim = Sweep(band.glint, 18 + 16, 0.5)
 	pcall(function()
 		local g = band:CreateAnimationGroup()
 		local fade = g:CreateAnimation("Alpha")
@@ -863,7 +871,7 @@ local function PaintRibbon()
 	end
 	Fill(band.top, theme.accent)
 	Fill(band.bottom, theme.accent)
-	Ink(band.text, theme.text)
+	Ink(band.text, theme.bar.coin)
 end
 
 -- Shows one ribbon: opens, sweeps the shine, and the "big" ones ring the cha-ching.
@@ -890,9 +898,7 @@ local function ShowRibbon(r)
 			end
 			band.open:Play()
 		end
-		if w.bar and w.bar:IsShown() then
-			Play(w.shine, w.shineAnim)
-		end
+		Play(band.glint, band.glintAnim)
 	end
 	if r.big and ns.db.sounds.on then
 		ns.Sound.Play("chaching")
@@ -1922,7 +1928,8 @@ local function PlayLanding(moment)
 		w.chart:Land(moment.tier, LANDING_TEXT[moment.tier](moment))
 	end
 	if moment.tier == 3 then
-		UI.Ribbon({ text = "RICHEST RUN", detail = "was " .. Money(moment.was or 0), hold = 4, big = true })
+		local was = moment.was
+		UI.Ribbon({ text = "RICHEST RUN", detail = was and was > 0 and "was " .. Money(was) or nil, hold = 4, big = true })
 	end
 end
 
