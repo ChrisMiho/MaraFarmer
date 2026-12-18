@@ -1,10 +1,15 @@
 local _, ns = ...
 
--- The glance panel: four lines, about 250 px wide, that stay on screen while farming.
+-- The glance panel: four lines and a graph, about 250 px wide, that stay on screen while farming.
 --   1. crest, "RUN n" (the crest is the brand), the run timer (a tick once cleared) and three icon buttons;
 --   2. the session's gold per hour, large, and its change against the all-time rate;
 --   3. this run's gold ("est" when auction prices raised it) and the last split;
---   4. a bar of this run's gold by source, with a legend; hovering it lists each source.
+--   4. a bar of this run's gold by source, with a legend; hovering it lists each source;
+--   5. a 46 px strip of gold per run (View.Graph, drawn by src/Chart.lua's "mini" style):
+--      the last 12 runs, or the whole session through the small switch at its top-left,
+--      and under it a 12 px tab that folds the strip away. Both choices are saved
+--      (db.hud.graphAll, db.hud.graph). The strip shows from two points on; the tab is
+--      always the last row, and nothing of either shows before the first run.
 -- Everything shown comes from View.Panel (src/View.lua), which is tested; this file only
 -- places text and textures, so it is proven in game only. Colours come from the active
 -- theme (src/Theme.lua) and are read-only there. Motion goes through src/Anim.lua, which
@@ -13,7 +18,9 @@ local _, ns = ...
 -- View.Panel runs the stats twice, so the panel is rebuilt when the tracker reports a
 -- change (a burst of loot is gathered into one rebuild, COALESCE s after the first;
 -- the chips and toasts answer at once), and every 15 s (the panel alone) for the
--- drifting rate; the once-a-second tick only rewrites the timer.
+-- drifting rate; the once-a-second tick only rewrites the timer. The graph's model is
+-- built beside the panel's on those rebuilds, and it draws in only when its point count
+-- or the switch changed (last.graphKey); every other draw is instant.
 
 local Run, View, Theme, Anim, Stats = ns.Run, ns.View, ns.Theme, ns.Anim, ns.Stats
 
@@ -24,6 +31,10 @@ local WIDTH, PAD, HEADER = 250, 9, 22
 local INNER = WIDTH - PAD * 2      -- the bar's width
 local ICON, BAR_HEIGHT = 14, 7
 local BODY_FULL, BODY_RATE = 86, 38 -- body height with a run open, and with only the rate
+local GRAPH, FOLD = 46, 12         -- the graph strip's height and the fold tab's
+-- The fold tab's arrows (U+25B4 / U+25BE). Should the font lack them, the tab draws
+-- the arrow textures instead (DrawFold).
+local FOLD_UP, FOLD_DOWN = "\226\150\180", "\226\150\190"
 local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
@@ -41,12 +52,14 @@ local QUALITY = {
 }
 
 local frame, theme, themeKey, model
+local graph                        -- View.Graph's model for the strip, built beside `model`
 local w = {}                       -- the panel's regions
-local last = {}                    -- what was last drawn: rate, run, runID, split
+local last = {}                    -- what was last drawn: rate, run, runID, split, graphKey
 local chipState = {}               -- Anim.Merge's state
 local chips, nextChip = {}, 1
 local toastToken = 0
 local pending                      -- a coalesced rebuild is waiting
+local Redraw                       -- rebuilds and draws the panel now (defined with the frame)
 
 --------------------------------------------------------------------------
 -- Small builders
@@ -253,6 +266,9 @@ local function ApplyMouse()
 	w.bar:EnableMouse(on)
 	w.reset:EnableMouse(on)
 	w.window:EnableMouse(on)
+	w.fold:EnableMouse(on)
+	w.graphSwitch:EnableMouse(on)
+	w.chart:SetMouse(on)
 end
 
 function UI.SetLocked(locked)
@@ -392,6 +408,107 @@ local function BuildRun(body)
 	w.legend = {}
 end
 
+-- The fold tab's arrow and text take `c` together (the hover lifts both).
+local function TintFold(c)
+	Ink(w.fold.text, c)
+	w.fold.arrow:SetVertexColor(c[1], c[2], c[3])
+end
+
+local function SwitchEnter(self)
+	Ink(self.text, theme.text)
+	GameTooltip:SetOwner(self, "ANCHOR_TOP")
+	GameTooltip:SetText(ns.db.hud.graphAll and "Show the last 12 runs" or "Show the whole session", 1, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
+local function FoldEnter(self)
+	TintFold(theme.text)
+	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+	GameTooltip:SetText(ns.db.hud.graph and "Fold the graph away" or "Show the graph", 1, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
+-- Line 5: the graph strip under the body, its switch, and the fold tab under both.
+-- A click on either saves the choice, redraws at once and refreshes the tooltip
+-- while the pointer is still on it.
+local function BuildGraph(body)
+	local strip = CreateFrame("Frame", nil, frame)
+	strip:SetSize(WIDTH, GRAPH)
+	strip:SetPoint("TOPLEFT", body, "BOTTOMLEFT")
+	strip:Hide()
+	w.graph = strip
+	w.graphRule = Solid(strip, "BORDER")
+	w.graphRule:SetPoint("TOPLEFT", 1, 0)
+	w.graphRule:SetPoint("TOPRIGHT", -1, 0)
+	w.graphRule:SetHeight(1)
+	w.chart = ns.Chart.New(strip, "mini")
+	w.chart.frame:SetPoint("TOPLEFT", strip, "TOPLEFT")
+
+	-- The switch names what is shown; its tooltip says what a click shows instead.
+	local switch = CreateFrame("Button", nil, strip)
+	switch:SetFrameLevel(strip:GetFrameLevel() + 5) -- above the chart's hover columns
+	switch:SetPoint("TOPLEFT", strip, "TOPLEFT", PAD, -2)
+	switch:SetHeight(12)
+	switch.text = Text(switch, 9)
+	switch.text:SetPoint("LEFT")
+	switch:SetScript("OnClick", function(self)
+		ns.Protect(function()
+			ns.db.hud.graphAll = not ns.db.hud.graphAll
+			Redraw()
+			if self:IsMouseOver() then
+				SwitchEnter(self)
+			end
+		end)
+	end)
+	switch:SetScript("OnEnter", SwitchEnter)
+	switch:SetScript("OnLeave", function(self)
+		Ink(self.text, theme.muted)
+		GameTooltip:Hide()
+	end)
+	switch:Hide()
+	w.graphSwitch = switch
+
+	local fold = CreateFrame("Button", nil, frame)
+	fold:SetHeight(FOLD)
+	fold:RegisterForDrag("LeftButton")
+	fold:SetScript("OnDragStart", DragStart)
+	fold:SetScript("OnDragStop", DragStop)
+	fold.rule = Solid(fold, "BORDER")
+	fold.rule:SetPoint("TOPLEFT", 1, 0)
+	fold.rule:SetPoint("TOPRIGHT", -1, 0)
+	fold.rule:SetHeight(1)
+	local hover = fold:CreateTexture(nil, "HIGHLIGHT")
+	hover:SetPoint("TOPLEFT", 1, -1)
+	hover:SetPoint("BOTTOMRIGHT", -1, 1)
+	hover:SetColorTexture(1, 1, 1, 0.03)
+	fold.text = Text(fold, 9, "CENTER")
+	fold.text:SetPoint("CENTER", 0, 0)
+	fold.arrow = fold:CreateTexture(nil, "OVERLAY")
+	fold.arrow:SetSize(10, 10)
+	fold.arrow:SetPoint("CENTER", 0, 0)
+	fold.arrow:Hide()
+	fold:SetScript("OnClick", function(self)
+		ns.Protect(function()
+			ns.db.hud.graph = not ns.db.hud.graph
+			Redraw()
+			-- Folding lifts the tab out from under the pointer.
+			if self:IsMouseOver() then
+				FoldEnter(self)
+			else
+				TintFold(theme.muted)
+				GameTooltip:Hide()
+			end
+		end)
+	end)
+	fold:SetScript("OnEnter", FoldEnter)
+	fold:SetScript("OnLeave", function()
+		TintFold(theme.muted)
+		GameTooltip:Hide()
+	end)
+	fold:Hide()
+	w.fold = fold
+end
+
 -- One floating "+12g" chip; three are reused in turn.
 local function BuildChip()
 	local chip = CreateFrame("Frame", nil, frame)
@@ -502,6 +619,10 @@ local function Paint()
 	Ink(w.runGold, theme.text)
 	Ink(w.est, theme.muted)
 	Ink(w.split, theme.text)
+	Fill(w.graphRule, theme.accent, 0.2)
+	Fill(w.fold.rule, theme.accent, 0.2)
+	Ink(w.graphSwitch.text, theme.muted)
+	TintFold(theme.muted)
 	for _, chip in ipairs(chips) do
 		FillAll(chip.edges, theme.accent2, 0.6)
 	end
@@ -607,12 +728,53 @@ local function DrawSplit(p)
 	last.split = key
 end
 
+-- The fold tab's arrow: up to fold the strip away, down to bring it back.
+local function DrawFold(folded)
+	w.fold.text:SetText(folded and FOLD_DOWN or FOLD_UP)
+	local missing = (w.fold.text:GetStringWidth() or 0) < 1
+	w.fold.text:SetShown(not missing)
+	w.fold.arrow:SetShown(missing)
+	if missing then
+		w.fold.arrow:SetTexture(folded and UI.Kit.ARROW_DOWN or UI.Kit.ARROW_UP)
+	end
+end
+
+-- Line 5 under the body: the strip (when unfolded and the graph has two points or
+-- more) and then the fold tab. Returns the height the two add to the panel.
+local function DrawGraph()
+	local g, on = graph, ns.db.hud.graph
+	local shown = on and g and not g.empty and #g.points >= 2 or false
+	if shown then
+		local key = #g.points .. ":" .. tostring(ns.db.hud.graphAll)
+		w.graph:Show()
+		w.chart:Draw(g, WIDTH, GRAPH, key ~= last.graphKey)
+		last.graphKey = key
+		local switch = w.graphSwitch
+		switch.text:SetText(ns.db.hud.graphAll and "SESSION" or "LAST 12")
+		switch:SetWidth(math.ceil(switch.text:GetStringWidth()) + 2)
+		switch:SetShown(g.switchable and true or false)
+	else
+		w.chart:Clear()
+		w.graph:Hide()
+	end
+	local above = shown and w.graph or w.body
+	w.fold:ClearAllPoints()
+	w.fold:SetPoint("TOPLEFT", above, "BOTTOMLEFT")
+	w.fold:SetPoint("TOPRIGHT", above, "BOTTOMRIGHT")
+	w.fold:Show()
+	DrawFold(not on)
+	return (shown and GRAPH or 0) + FOLD
+end
+
 local function Draw(p)
 	if p.empty then
 		w.title:SetText("Waiting for a run")
 		w.timer:SetText("")
 		SetTick(false)
 		w.body:Hide()
+		w.chart:Clear()
+		w.graph:Hide()
+		w.fold:Hide()
 		frame:SetHeight(HEADER + 4)
 		return
 	end
@@ -643,7 +805,7 @@ local function Draw(p)
 		DrawBar({})
 		last.runID, last.run, last.split = nil, nil, nil
 		w.body:SetHeight(BODY_RATE)
-		frame:SetHeight(HEADER + 3 + BODY_RATE)
+		frame:SetHeight(HEADER + 3 + BODY_RATE + DrawGraph())
 		return
 	end
 	if last.runID ~= p.runID then
@@ -660,7 +822,7 @@ local function Draw(p)
 	DrawSplit(p)
 	DrawBar(p.bar or {})
 	w.body:SetHeight(BODY_FULL)
-	frame:SetHeight(HEADER + 3 + BODY_FULL)
+	frame:SetHeight(HEADER + 3 + BODY_FULL + DrawGraph())
 end
 
 -- The bar's tooltip: each source's gold and share, then the vendor-only total.
@@ -975,6 +1137,14 @@ UI.Kit = {
 -- The frame
 --------------------------------------------------------------------------
 
+-- Builds the panel's model and the graph's (the slow part: the stats run each time)
+-- and draws them.
+local function Rebuild(now)
+	model = View.Panel(ns.db, now)
+	graph = View.Graph(ns.db, now, nil, true, ns.db.hud.graphAll)
+	Draw(model)
+end
+
 local function Tick(elapsed)
 	local now = ns.Now()
 	if Run.CloseStale(ns.db, now) then
@@ -983,8 +1153,7 @@ local function Tick(elapsed)
 	elseif elapsed.full >= FULL_REFRESH then
 		-- Only the panel: the window is refreshed on changes, not on a timer.
 		elapsed.full = 0
-		model = View.Panel(ns.db, now)
-		Draw(model)
+		Rebuild(now)
 	else
 		local run = ns.db.open
 		if run and model and model.runID == run.id then
@@ -1019,6 +1188,7 @@ local function Build()
 	w.body = body
 	BuildRate(body)
 	BuildRun(body)
+	BuildGraph(body)
 	for i = 1, 3 do
 		chips[i] = BuildChip()
 	end
@@ -1042,13 +1212,12 @@ local function Build()
 	Place()
 end
 
--- Rebuilds the panel's model and draws it now.
-local function Redraw()
+-- Rebuilds the panel's model (and the graph's) and draws it now.
+function Redraw()
 	if not frame or not frame:IsShown() then
 		return
 	end
-	model = View.Panel(ns.db, ns.Now())
-	Draw(model)
+	Rebuild(ns.Now())
 end
 
 -- On every tracked change: the window and the panel each gather a burst of
