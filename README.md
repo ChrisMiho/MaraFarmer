@@ -1,9 +1,10 @@
 # MaraFarmer
 
-A World of Warcraft: Forever addon that answers one question: is my Maraudon gold farm
-actually worth the time?
+A World of Warcraft: Forever addon that answers one question: is my dungeon gold farm
+actually worth the time? A Maraudon clear, a rogue picking pockets in Blackrock Depths,
+a Dire Maul jump run or a mage pulling all of SM.
 
-Walk into Maraudon and it starts a run. It records how long the run took, when each boss
+Walk into a dungeon and it starts a run. It records how long the run took, when each boss
 died, what you looted and what that is worth (the better of vendor and auction), and
 works out your gold per hour across the whole session, vendor trips and resets included.
 
@@ -14,12 +15,12 @@ number yet.
 
 | | |
 |---|---|
-| Run time | From walking in to your last route boss dying. Herbing and the trip out afterwards count towards the session, not the run |
+| Run time | From walking in to the last boss on that dungeon's route dying (Settings > Route). With no route, as for a pickpocket or trash farm, from walking in to walking out. Herbing and the trip out afterwards count towards the session, not the run |
 | Boss splits | When each boss died in the run, and how long the fight lasted |
 | Gold | Looted coin plus each looted item at the better of its vendor and auction price (after the 5% cut; soulbound and quest items at vendor). The vendor-only figure is in the tooltips; real vendor sales are kept alongside |
 | Gold per hour | Over the whole session, and counting only time inside the instance |
 | Extra mobs | Non-boss corpses you looted (the hydras that came along with Rotgrip) |
-| Breakdown | Bosses, Mobs, your professions (Skinning, Herbalism, Mining) and raw gold: share, average per run and per hour. Each item counts at the better of vendor and auction (after the 5% cut); soulbound items at vendor |
+| Breakdown | Bosses, Mobs, Pickpocket, Boxes (opened from your bags, even after you leave), your professions (Skinning, Herbalism, Mining), raw gold and chests: share, average per run and per hour. Each item counts at the better of vendor and auction (after the 5% cut); soulbound items at vendor |
 | Gathering | How many skins, herbs and ores you gathered, by name |
 | Also | Pulls, time in combat, deaths, and every blue-or-better or valuable drop |
 
@@ -29,14 +30,14 @@ number yet.
 |---|---|
 | `/mf` | Show or hide the tracker panel (drag it to move it) |
 | `/mf full`, `/mf history` | Open the window: five tabs for a session or all time, Career for everything farmed (also the panel's window button) |
-| `/mf reset` | Reset the instance, from outside Maraudon (also the panel's reset button) |
+| `/mf reset` | Reset the instance, from outside the dungeon (also the panel's reset button) |
 | `/mf new` | End this session; the next run starts a fresh one (the window's Start new session button) |
 | `/mf stats`, `/mf session` | All-time numbers, or this session's |
 | `/mf runs [n]` | The last n runs |
 | `/mf bosses`, `/mf mobs`, `/mf loot` | The breakdowns |
-| `/mf route [boss]` | List, or add / remove, the bosses that make a full clear |
+| `/mf route [boss]` | The route of the dungeon you're in: list it, or add / remove a boss that makes a clear |
 | `/mf config` | Settings: theme and the panel, sounds and their amounts, prices and grey items, which bosses make a clear (the panel's cog) |
-| `/mf junk` | Destroy the next grey item you looted in Maraudon |
+| `/mf junk` | Destroy the next grey item you looted in a dungeon |
 | `/mf sound`, `/mf sound test` | Turn sounds on or off; hear each one |
 | `/mf end` | Close the current run now |
 | `/mf pos` | Put the panel back where it started |
@@ -55,7 +56,7 @@ With click-through on, the panel ignores the mouse except its cog, which still o
   is sold until it sells. Tooltips give the vendor-only figure.
 - Greys are only destroyed when you click (Destroy next grey in the settings, or
   `/mf junk`), one per click: the game allows no more. It only touches grey items the
-  addon saw you loot in Maraudon, and never a stack Auctionator prices at your limit
+  addon saw you loot in a dungeon, and never a stack Auctionator prices at your limit
   (1g unless you change it) or more. Destroyed items cannot be restored.
 - A new run starts when you walk back in alive after killing a boss. Walking in as a
   ghost continues the run you died in.

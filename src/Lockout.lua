@@ -4,10 +4,11 @@ local _, ns = ...
 -- no daily limit. This module counts them so the panel can say how many slots are
 -- used and when the next one frees. It makes no game calls, so it is tested.
 --
--- Maraudon entries come from the runs themselves: a run's `startAt` is one entry,
--- and a corpse-run re-entry resumes the same run, so it never adds one. Other
--- dungeons cannot be read from runs, so Tracker reports them through Note, and
--- they are kept in db.instances (entries older than two windows are pruned).
+-- Dungeon entries come from the runs themselves: a run's `startAt` is one entry,
+-- and a corpse-run re-entry resumes the same run, so it never adds one. Raids
+-- are not tracked as runs, so Tracker reports them through Note, and they are
+-- kept in db.instances (entries older than two windows are pruned), as are runs
+-- dropped for having nothing in them.
 -- Blocks (the game refusing an entry) are kept in db.blocks for good: the run
 -- that follows uses them to show how long the player waited.
 local Lockout = {}
@@ -18,7 +19,15 @@ Lockout.WINDOW = 3600
 Lockout.RHYTHM = Lockout.WINDOW / Lockout.LIMIT -- one entry every 12 minutes
 Lockout.BLOCK_MERGE = 60 -- blocked messages this close are the same block
 
-local MARAUDON = "Maraudon"
+-- Whether `name` is a dungeon whose entries the runs already count.
+local function Tracked(name)
+	for _, d in ipairs(ns.Data.dungeons) do
+		if d.name == name then
+			return true
+		end
+	end
+	return false
+end
 
 local function List(db, key)
 	if type(db[key]) ~= "table" then
@@ -32,7 +41,7 @@ local function Collect(db, char)
 	local list = {}
 	for _, run in ipairs(ns.Stats.Runs(db)) do
 		if run.char == char and run.startAt then
-			list[#list + 1] = { at = run.startAt, name = MARAUDON }
+			list[#list + 1] = { at = run.startAt, name = ns.Data.Name(ns.Run.Dungeon(run), db) }
 		end
 	end
 	for _, entry in ipairs(List(db, "instances")) do
@@ -71,10 +80,10 @@ function Lockout.State(db, now, char)
 end
 
 -- An entry into another dungeon. It counts when it is not the instance the
--- character was last in, or when a reset was seen for it since. Maraudon is
--- never noted: its runs already count it (Tracker also skips it by instance id).
+-- character was last in, or when a reset was seen for it since. A dungeon with
+-- runs is never noted: its runs already count it (Tracker notes raids only).
 function Lockout.Note(db, now, char, name)
-	if not char or not name or name == MARAUDON then
+	if not char or not name or Tracked(name) then
 		return false
 	end
 	local last = List(db, "lastInstance")

@@ -60,7 +60,7 @@ local panes = {}       -- by tab key
 local folds = {}       -- every collapsible, to close them on opening
 local drawers = {}     -- function(t, animate) for every control
 local current          -- the tab in front
-local dungeon = Data.dungeons[1] -- the dungeon the Route tab shows
+local dungeonKey       -- the dungeon the Route tab shows; nil for the one you're in (Dungeon())
 
 --------------------------------------------------------------------------
 -- Drawing
@@ -686,7 +686,7 @@ end
 local function BagCheck(pane, y)
 	local half = math.floor((INNER - 8) / 2)
 	local can = CheckBox(pane, 0, y, half, "can be destroyed")
-	can.sub:SetText("greys you looted in Maraudon, worth under the limit")
+	can.sub:SetText("greys you looted in a dungeon, worth under the limit")
 	local kept = CheckBox(pane, half + 8, y, INNER - half - 8, "kept")
 	y = y - BAG_H - 8
 
@@ -701,7 +701,7 @@ local function BagCheck(pane, y)
 		Draw(false)
 	end)
 	button:SetPoint("RIGHT", 0, 0)
-	Tip(button, "Destroys one grey you looted in Maraudon, worth under the limit. It cannot be undone.")
+	Tip(button, "Destroys one grey you looted in a dungeon, worth under the limit. It cannot be undone.")
 
 	drawers[#drawers + 1] = function(t)
 		local split = ns.Junk.Check()
@@ -735,29 +735,42 @@ end
 -- Route
 --------------------------------------------------------------------------
 
+-- The dungeon you're in, unless SM before the map says which wing.
+local function Here()
+	local key = ns.Tracker.CurrentDungeon()
+	return key ~= "sm" and key or nil
+end
+
+-- The dungeon the Route tab shows: the one picked, else the one you're in, else
+-- the one the screens are about (the last run's).
+local function Dungeon()
+	return Data.Get(dungeonKey or Here() or ns.Run.Focus(ns.db), ns.db)
+end
+
+-- The shown dungeon's route (db.routes[key]).
+local function Route()
+	return Data.Route(ns.db, Dungeon().key)
+end
+
 local function DungeonItems()
-	local list = {}
-	for _, d in ipairs(Data.dungeons) do
-		local here = d.instanceID == Data.instanceID and ns.Tracker.InMaraudon()
-		list[#list + 1] = { key = d.key, label = d.name, hint = here and "you're here" or nil, on = d == dungeon }
+	local list, here, shown = {}, Here(), Dungeon().key
+	for _, d in ipairs(Data.List(ns.db)) do
+		list[#list + 1] = { key = d.key, label = d.name, hint = d.key == here and "you're here" or nil, on = d.key == shown }
 	end
 	return list
 end
 
 local function PickDungeon(key)
-	for _, d in ipairs(Data.dungeons) do
-		if d.key == key then
-			dungeon = d
-		end
-	end
+	dungeonKey = key
 	Draw(false)
 end
 
 -- The last boss on the route in kill order, or nil for an empty route.
 local function LastOnRoute()
 	local last
-	for _, id in ipairs(dungeon.order) do
-		if ns.db.route[id] then
+	local route = Route()
+	for _, id in ipairs(Dungeon().order) do
+		if route[id] then
 			last = id
 		end
 	end
@@ -787,7 +800,8 @@ local function NewBossRow(list)
 	end)
 	row:SetScript("OnClick", function(self)
 		ns.Protect(function()
-			ns.db.route[self.id] = not ns.db.route[self.id] or nil
+			local route = Route()
+			route[self.id] = not route[self.id] or nil
 			Changed()
 		end)
 	end)
@@ -819,6 +833,7 @@ local function BossList(pane, y)
 		FillAll(edges, WHITE, 0.06)
 		Fill(list.thumb, t.accent2, 0.6)
 		local last = LastOnRoute()
+		local dungeon, route = Dungeon(), Route()
 		Kit.PoolBegin(list)
 		for i, id in ipairs(dungeon.order) do
 			local row = Kit.PoolGet(list, "boss", NewBossRow)
@@ -828,7 +843,7 @@ local function BossList(pane, y)
 			row:SetWidth(INNER - 18)
 			row.n:SetText(tostring(i))
 			row.text:SetText(dungeon.bosses[id] or ("Boss #" .. tostring(id)))
-			local on = ns.db.route[id] and true or false
+			local on = route[id] and true or false
 			local colour = id == last and t.money.gold or t.accent2
 			Fill(row.box, on and colour or WHITE, on and 1 or 0)
 			FillAll(row.edges, on and colour or WHITE, on and 1 or 0.3)
@@ -850,12 +865,14 @@ local function ClearLine(pane, y)
 	fs:SetPoint("TOPLEFT", 0, y)
 	fs:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
 	drawers[#drawers + 1] = function(t)
-		local last = LastOnRoute()
+		local last, dungeon = LastOnRoute(), Dungeon()
 		if last then
 			fs:SetText("The run is cleared when " .. Code(t.money.gold) .. (dungeon.bosses[last] or "?")
 				.. "|r dies.")
+		elseif #dungeon.order == 0 then
+			fs:SetText("Its bosses show here once you've fought them.")
 		else
-			fs:SetText("No route: runs are never marked cleared.")
+			fs:SetText("No route: a run is timed from entry to exit.")
 		end
 		Ink(fs, t.muted)
 	end
@@ -863,7 +880,7 @@ local function ClearLine(pane, y)
 end
 
 local function SetRoute(ids)
-	local route = ns.db.route
+	local route = Route()
 	for id in pairs(route) do
 		route[id] = nil
 	end
@@ -880,10 +897,11 @@ local function QuickPicks(pane, y)
 	label:SetText("Quick picks:")
 	local picks = {
 		{ "Full clear", function()
-			return dungeon.order
+			return Dungeon().order
 		end },
 		{ "Last boss only", function()
-			return { dungeon.order[#dungeon.order] }
+			local order = Dungeon().order
+			return { order[#order] }
 		end },
 		{ "None", function()
 			return {}
@@ -1043,7 +1061,7 @@ function Contents.loot(pane)
 		db.useAuction = on
 	end)
 	y = Section(pane, y - 4, "Grey items")
-	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your Maraudon greys"
+	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your dungeon greys"
 		.. " one at a time. It cannot be undone.", 3)
 	y = KeepRow(pane, y - 2)
 	y = SwitchRow(pane, y, "Trash can on the panel", "one click destroys one grey worth under the limit", function()
@@ -1223,6 +1241,7 @@ function Settings.Toggle()
 	end
 	Paint()
 	current = nil
+	dungeonKey = nil -- the Route tab opens on the dungeon you're in
 	Select(ns.db.hud.settingsTab)
 	Draw(false)
 	frame:Show()

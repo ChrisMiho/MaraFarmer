@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: MaraFarmer
-## Notes: Tracks your Maraudon gold farm: run times, boss splits, gold per hour, loot and the extra mobs you drag along.
+## Notes: Tracks your dungeon gold farm, any dungeon: run times, boss splits, gold per hour, loot by source, pickpocket and boxes.
 ## Author: ChrisMiho
 ## Version: @project-version@
 ## X-Website: https://github.com/ChrisMiho/MaraFarmer

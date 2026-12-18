@@ -1,8 +1,9 @@
-"""Generates media/trash.tga, the panel's trash-can button.
+"""Generates the panel's own header buttons: media/trash.tga (destroy a grey)
+and media/flag.tga (start a new session).
 
 Drawn to sit beside the game's own header icons (the cog, the note, the
 refresh arrows): warm gold shading from light at the top to deep at the
-bottom, a dark brown outline, and dark slits in the body. 32 x 32,
+bottom, and a dark brown outline (and dark slits in the can's body). 32 x 32,
 uncompressed 32-bit TGA (what the game loads), sampled 4 x 4 per pixel for
 soft edges. The colours are baked in; the panel does not tint it. Run from
 the repo root:
@@ -39,11 +40,22 @@ def can(x, y, grow=0.0, slits=True):
     return False
 
 
+def flag(x, y, grow=0.0, slits=True):
+    """Whether (x, y) is on the flag: a pole and a swallowtailed pennant; `grow` widens it."""
+    g = grow
+    if 7 - g <= x <= 9.5 + g and 3.5 - g <= y <= 29 + g:  # pole
+        return True
+    if 9.5 - g <= x <= 26.5 + g and 5 - g <= y <= 18 + g:  # cloth, the tail cut into it
+        notch = 26.5 - 6 * (1 - abs(y - 11.5) / 6.5)
+        return x <= notch + g
+    return False
+
+
 def mix(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def main():
+def draw(shape, name):
     pixels = bytearray()
     n = SS * SS
     for py in range(SIZE):
@@ -52,9 +64,9 @@ def main():
             for sx in range(SS):
                 for sy in range(SS):
                     x, y = px + (sx + 0.5) / SS, py + (sy + 0.5) / SS
-                    if can(x, y):
+                    if shape(x, y):
                         fill += 1
-                    elif can(x, y, OUTLINE, slits=False):
+                    elif shape(x, y, OUTLINE, slits=False):
                         edge += 1
             covered = fill + edge
             if covered == 0:
@@ -69,9 +81,14 @@ def main():
             pixels += bytes((b, g, r, round(255 * covered / n)))  # BGRA
     # Origin top-left (descriptor bit 5) with 8 alpha bits.
     header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, SIZE, SIZE, 32, 0x28)
-    out = Path(__file__).resolve().parent.parent / "media" / "trash.tga"
+    out = Path(__file__).resolve().parent.parent / "media" / name
     out.write_bytes(header + bytes(pixels))
     print("wrote", out)
+
+
+def main():
+    draw(can, "trash.tga")
+    draw(flag, "flag.tga")
 
 
 if __name__ == "__main__":

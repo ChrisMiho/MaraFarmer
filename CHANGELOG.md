@@ -5,11 +5,40 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- **New session from the glance panel.** A gold flag in the panel's top row does what
+  the window's "Start new session" does. Click it once to arm it (it turns amber),
+  then again within 3 seconds, so a stray click mid-farm does nothing. The panel is
+  a little wider to fit it.
+- Any dungeon, any farm. A run now starts in every 5-man dungeon, WoW: Forever's own
+  included, not only Maraudon; each run remembers its dungeon.
+  - **Per-dungeon routes.** Each dungeon has its own route in Settings > Route, which
+    opens on the dungeon you're in:
+    - tick every boss for a full clear;
+    - tick the last boss for a single-target run;
+    - tick a few for a Dire Maul East jump run, or Gordok for a Tribute run;
+    - tick none for a pickpocket or trash farm, whose run is timed from entry to exit.
+
+    Maraudon keeps the route you had.
+  - **Scarlet Monastery's four wings** are separate dungeons. Dire Maul, Blackrock
+    Spire and Stratholme name the wing beside each boss.
+  - **New bosses are learned.** A boss the addon has no data for is learned the first
+    time you fight it, so it shows by name and can go on a route.
+  - **Pickpocket and boxes are their own sources.** Pick Pocket loot (coin included)
+    has its own row and colour, and no longer counts as a looted mob or a boss kill.
+    Junkboxes and lockboxes opened from your bags count under Boxes, even when you
+    open them up to 15 minutes after walking out. Chests are under "Chests & other".
+  - **Resets are caught more reliably.** Walking back into a reset instance starts a
+    new run even when you missed the reset message, because the addon recognises the
+    new instance copy. Walking back into the same copy (a vendor trip, a corpse run)
+    carries on the run.
+  - **Clear comparisons stay within one dungeon.** The Runs tab's boss columns, the
+    fastest clear and the Career boss list are for the dungeon you're in or last
+    farmed. Gold, sessions and gold per hour cover everything.
 - The window opens taller, so every tab fits without a scroll bar, and you can resize it
   from its bottom-right corner; the size you choose is kept.
 - Mobs, Skinning and Mining now have clearly different colours in every theme.
 - A trash can on the panel, off until you turn it on in Settings > Loot. Each click destroys
-  one grey you looted in Maraudon that is worth under your limit, like Destroy next grey.
+  one grey you looted in a dungeon that is worth under your limit, like Destroy next grey.
 - First proof of concept: a run starts when you walk into Maraudon. Tracks the run timer,
   boss kill splits and fight lengths, looted coin, the vendor value of looted items, real
   vendor sales, extra mobs looted, pulls, time in combat and deaths.

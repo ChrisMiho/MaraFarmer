@@ -894,6 +894,7 @@ end
 
 local function RunTip(r)
 	TipTitle("Run " .. r.number)
+	TipPair("Dungeon", r.dungeon or "?")
 	TipPair("Character", r.char or "?")
 	TipPair("Started", r.started)
 	if r.best then
@@ -902,8 +903,13 @@ local function RunTip(r)
 	if r.open then
 		TipLine("In progress", theme.accent2)
 	end
-	if not r.cleared then
-		TipLine("Not cleared: the time runs to the last kill or the exit")
+	if not r.cleared and r.routed then
+		TipLine("Not cleared: the time runs to the exit")
+	elseif not r.routed then
+		TipLine("No route: the time runs from entry to exit")
+	end
+	if r.elsewhere then
+		TipLine("Another dungeon: its boss times are not in these columns")
 	end
 	if r.cycleValue and r.timeValue then
 		TipPair("Cycle", r.cycle .. " (run " .. r.time .. " + between "
@@ -1538,7 +1544,8 @@ local function Share()
 	end
 end
 
-local function NewSession()
+-- Also the glance panel's flag button.
+function Window.NewSession()
 	ns.Tracker.NewSession()
 	selected = View.DefaultSession(ns.db)
 	Sessions(ns.db, ns.Now(), true)
@@ -1559,7 +1566,7 @@ local function BuildFooter()
 		ns.Settings.Toggle()
 	end)
 	settings:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(GRIP + 6), 6) -- clear of the resize grip
-	local new = FlatButton(frame, "Start new session", 112, NewSession,
+	local new = FlatButton(frame, "Start new session", 112, Window.NewSession,
 		"Ends this session. Your next run starts a new one; nothing is deleted.")
 	new:SetPoint("RIGHT", settings, "LEFT", -6, 0)
 	local share = FlatButton(frame, "Share to chat", 90, Share,

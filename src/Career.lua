@@ -9,8 +9,8 @@ local _, ns = ...
 -- or says a run was slow (Records keeps the bests). Kills are boss kills: extra
 -- mobs are corpses looted, as everywhere (CLAUDE.md).
 --
--- Every figure is a sum over a list of runs, so a later per-dungeon Career only
--- has to filter that list.
+-- Every figure is a sum over every run, whatever the dungeon; only the boss list's
+-- order and the hunt follow the dungeon the screens are about (Run.Focus).
 --
 -- db.career.milestones = { [key] = last round number cheered } is the only saved
 -- state. A key with no entry (older saves, first load) is filled in silently, so
@@ -87,7 +87,8 @@ end
 function Career.Compute(db, now, opts)
 	local quick = opts and opts.quick
 	local all = Stats.Compute(db, now, nil, { noLoot = quick })
-	local hunt = Data.hunt
+	-- The prize of the dungeon the screens are about (only Maraudon has one yet).
+	local hunt = Data.Get(Run.Focus(db), db).hunt
 	local c = {
 		runs = all.runs, gold = all.market, vendor = all.gold, elapsed = all.elapsed,
 		combat = all.combat, pulls = all.pulls, deaths = all.deaths, trash = all.trashTotal,

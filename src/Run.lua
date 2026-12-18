@@ -3,18 +3,26 @@ local _, ns = ...
 -- The run model. No game calls in this file: every function takes the saved
 -- table (`db`) and the time, so it can be unit-tested (spec/Run_spec.lua).
 --
--- A run starts when the player walks into Maraudon. Its timer stops when the
--- last route boss dies (clearAt), but it stays "open" after that and after they
--- walk out, so later loot and the vendor trip are still credited to it. It is closed
+-- A run starts when the player walks into a dungeon (run.dungeon, a Data key;
+-- runs saved before there was one are Maraudon). Its timer stops when the last
+-- boss on that dungeon's route dies (clearAt); a dungeon with no route (a
+-- pickpocket or trash farm) has no clear, and its run is timed to the exit. A
+-- run stays "open" after that and after they walk out, so later loot, boxes
+-- opened outside and the vendor trip are still credited to it. It is closed
 -- when the next run starts. Nothing tells a party member that the instance was
 -- reset, so a new run is recognised by any of:
 --   * the "<instance> has been reset" message, when the client shows it;
+--   * walking into a different dungeon;
 --   * walking back in alive after at least one boss kill (walking in as a ghost
 --     is a corpse run, and resumes the same run);
 --   * a boss dying that this run has already killed, when the player has walked
 --     in again since that kill (the run is split at that entry). Without a new
 --     entry it is the same kill reported again: the encounter event can arrive
---     minutes after the boss was seen dead.
+--     minutes after the boss was seen dead;
+--   * a creature from a different instance copy (Run.Copy) after walking in
+--     again: the copy id in a creature's GUID changes when the instance is reset.
+--     This is what splits a farm with no bosses (pickpocket, trash) when the
+--     reset message was missed; walking back into the same copy resumes the run.
 --
 -- db.open      the open run, or nil
 -- db.runs      closed runs, oldest first
@@ -24,7 +32,8 @@ local _, ns = ...
 -- db.lastAt    when anything was last recorded
 -- db.career    { milestones = { [key] = last round number cheered } } (src/Career.lua)
 --
--- A run: id, session, char, startAt, endAt, exitAt, lastEntryAt, lastAt, inside,
+-- A run: id, dungeon, copy (instance copy id, from creature GUIDs), session, char,
+-- startAt, endAt, exitAt, lastEntryAt, lastAt, inside,
 -- entries, kills = { { id, name, at, fight } } (at = seconds after startAt),
 -- clearAt (seconds to the last route boss), coin (looted money), itemValue
 -- (vendor price of looted items), vendored / spent (real money at a merchant),
@@ -35,8 +44,10 @@ local _, ns = ...
 -- destroyed / destroyedValue,
 -- loot = { [itemID] = { name, q (quality), n (count), v (vendor each), w (worth each, latest pickup),
 -- wt (worth total, exact against marketValue),
--- b (bind type or nil), k (gathering kind or nil) } } (absent on older runs; partial on a run open across an upgrade),
--- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths.
+-- b (bind type or nil), k (gathering kind or nil), s (the run.by bucket it went in) } }
+-- (absent on older runs; partial on a run open across an upgrade),
+-- trash = { [npcID] = corpses looted }, trashTotal, pulls, combat, deaths,
+-- picks (successful Pick Pocket casts), boxes (boxes opened from the bags).
 
 local Run = {}
 ns.Run = Run
@@ -46,6 +57,13 @@ Run.STALE = 30 * 60       -- an open run untouched for this long is closed
 Run.DUPLICATE = 20        -- two kill reports for one boss inside this are one kill
 Run.KEEP_QUALITY = 3      -- item quality (rare) from which single drops are listed
 Run.KEEP_WORTH = 20000    -- ...and any drop worth this much copper, whatever its colour
+Run.BOX_AFTER = 15 * 60   -- a box opened this long after walking out still counts
+
+-- Whether a box opened now, outside, still belongs to the run: on the way to the
+-- vendor, not a lockbox bought and opened in town hours later.
+local function BoxTime(run, now)
+	return not run.inside and run.exitAt ~= nil and now - run.exitAt <= Run.BOX_AFTER
+end
 
 local function Touch(db, now)
 	db.lastAt = now
@@ -70,6 +88,16 @@ function Run.Duration(run, now)
 	return math.max(0, stop - run.startAt)
 end
 
+-- The dungeon the screens are about: the open run's, else the latest run's,
+-- else Maraudon. Route columns, clear records and the Career boss list are its.
+function Run.Focus(db)
+	if db.open then
+		return Run.Dungeon(db.open)
+	end
+	local last = db.runs and db.runs[#db.runs]
+	return Run.Dungeon(last)
+end
+
 function Run.Killed(run, bossID)
 	for i = #run.kills, 1, -1 do
 		if run.kills[i].id == bossID then
@@ -79,7 +107,29 @@ function Run.Killed(run, bossID)
 	return nil
 end
 
-local function Start(db, now, char)
+-- The dungeon a run is in.
+function Run.Dungeon(run)
+	return run and run.dungeon or ns.Data.DEFAULT
+end
+
+-- Whether two dungeon keys are the same place. "sm" is Scarlet Monastery before
+-- the map says which wing, so it matches every wing.
+local function Same(a, b)
+	if a == b then
+		return true
+	end
+	local da, dbase = ns.Data.byKey[a], ns.Data.byKey[b]
+	return (a == "sm" or b == "sm") and da ~= nil and dbase ~= nil and da.instanceID == dbase.instanceID
+end
+Run.SameDungeon = Same
+
+-- Whether two dungeon keys share an instance id (SM's wings and its stand-in).
+local function Family(a, b)
+	local da, dbase = ns.Data.byKey[a], ns.Data.byKey[b]
+	return a == b or (da ~= nil and dbase ~= nil and da.instanceID == dbase.instanceID)
+end
+
+local function Start(db, now, char, dungeon)
 	db.sessions = db.sessions or {}
 	if not db.session or not db.lastAt or now - db.lastAt > Run.SESSION_GAP then
 		if db.session and db.lastAt then
@@ -96,6 +146,7 @@ local function Start(db, now, char)
 	db.resetSeen = nil
 	db.open = {
 		id = db.runSeq,
+		dungeon = dungeon or ns.Data.DEFAULT,
 		session = db.session.id,
 		char = char,
 		startAt = now,
@@ -136,7 +187,7 @@ function Run.Finish(db, endAt)
 	if #run.kills == 0 and Run.Gold(run) == 0 then
 		-- Dropped from the history, but the entry still used an instance slot.
 		db.instances = db.instances or {}
-		db.instances[#db.instances + 1] = { at = run.startAt, char = run.char, name = "Maraudon" }
+		db.instances[#db.instances + 1] = { at = run.startAt, char = run.char, name = ns.Data.Name(Run.Dungeon(run), db) }
 		return nil
 	end
 	db.runs[#db.runs + 1] = run
@@ -171,6 +222,25 @@ function Run.Time(run, now)
 	return run.clearAt or Run.Duration(run, now)
 end
 
+-- Brings a save from before runs knew their dungeon up to date: every run
+-- without one was Maraudon, the one route was Maraudon's (db.route becomes
+-- db.routes.maraudon, kept as the player left it, even empty), and the one
+-- instance name was the open run's. Safe to run on every load.
+function Run.Migrate(db)
+	for _, run in ipairs(type(db.runs) == "table" and db.runs or {}) do
+		run.dungeon = run.dungeon or ns.Data.DEFAULT
+	end
+	if db.open then
+		db.open.dungeon = db.open.dungeon or ns.Data.DEFAULT
+		db.open.instanceName = db.open.instanceName or db.instanceName
+	end
+	if type(db.route) == "table" then
+		db.routes = type(db.routes) == "table" and db.routes or {}
+		db.routes[ns.Data.DEFAULT] = db.routes[ns.Data.DEFAULT] or db.route
+	end
+	db.route, db.instanceName = nil, nil
+end
+
 -- Closes an open run nobody has touched for a long time (logged out mid-run).
 function Run.CloseStale(db, now)
 	local run = db.open
@@ -180,29 +250,45 @@ function Run.CloseStale(db, now)
 	return nil
 end
 
--- The player is inside Maraudon. Returns the run, what happened ("same",
--- "resume" or "new") and the run that was closed to make room, if any.
-function Run.Enter(db, now, char, ghost)
+-- The player is inside dungeon `dungeon` (a Data key; Maraudon when nil).
+-- Returns the run, what happened ("same", "resume" or "new") and the run that
+-- was closed to make room, if any.
+-- Still inside, the map can only make the dungeon more exact: "sm" becomes its
+-- wing, and a run with no kill yet takes the wing reported. A run with kills
+-- keeps its wing, so a stray map id mid-clear never splits or relabels it.
+function Run.Enter(db, now, char, ghost, dungeon)
+	dungeon = dungeon or ns.Data.DEFAULT
 	local run = db.open
-	if run and run.inside then
+	local same = run and Same(Run.Dungeon(run), dungeon)
+	if run and run.inside and Family(Run.Dungeon(run), dungeon) then
+		if dungeon ~= "sm" and Run.Dungeon(run) ~= dungeon and (run.dungeon == "sm" or #run.kills == 0) then
+			run.dungeon = dungeon
+		end
 		Touch(db, now)
 		return run, "same"
 	end
 	local closed
 	if run then
 		local fresh = db.resetSeen
+			or not same
 			or (#run.kills > 0 and not ghost)
 			or now - (run.lastAt or run.startAt) > Run.STALE
 		if not fresh then
+			if dungeon ~= "sm" then
+				run.dungeon = dungeon -- the stand-in, now known
+			end
 			run.inside = true
 			run.lastEntryAt = now
 			run.entries = run.entries + 1
 			Touch(db, now)
 			return run, "resume"
 		end
+		if run.inside then
+			Run.Leave(db, now)
+		end
 		closed = Run.Finish(db)
 	end
-	run = Start(db, now, char)
+	run = Start(db, now, char, dungeon)
 	Touch(db, now)
 	return run, "new", closed
 end
@@ -244,8 +330,31 @@ local function Split(db, now)
 	local startAt = old.lastEntryAt
 	local endAt = (old.exitAt and old.exitAt <= startAt) and old.exitAt or startAt
 	local closed = Run.Finish(db, endAt)
-	local run = Start(db, startAt, old.char)
+	local run = Start(db, startAt, old.char, old.dungeon)
 	Touch(db, now)
+	return run, closed
+end
+
+-- A creature from instance copy `copy` was seen (a loot window's GUID). The run
+-- keeps the first copy it sees. A different copy after the player walked in
+-- again means the instance was reset while they were out: the run is split at
+-- that entry, as a repeat boss kill splits it. Returns the open run and the run
+-- closed by a split, if any.
+function Run.Copy(db, now, copy)
+	local run = db.open
+	if not run or not run.inside or copy == nil then
+		return run
+	end
+	if not run.copy then
+		run.copy = copy
+		return run
+	end
+	if run.copy == copy or run.lastEntryAt <= run.startAt then
+		return run
+	end
+	local closed
+	run, closed = Split(db, now)
+	run.copy = copy
 	return run, closed
 end
 
@@ -344,7 +453,8 @@ end
 -- corpse they were skinned from.
 function Run.Loot(db, now, item)
 	local run = db.open
-	if not run or not run.inside then
+	-- A box opened after walking out still belongs to the run it came from.
+	if not run or not (run.inside or (item.source == "box" and BoxTime(run, now))) then
 		return nil
 	end
 	local count = item.count or 1
@@ -357,7 +467,8 @@ function Run.Loot(db, now, item)
 	run.marketValue = (run.marketValue or (run.itemValue - (item.value or 0) * count)) + worth * count
 	run.quality[quality] = (run.quality[quality] or 0) + count
 	local gathered = item.kind ~= nil and ns.Data.Gathering(item.kind) ~= nil
-	local bucket = Bucket(run, gathered and item.kind or item.source or "other")
+	local key = gathered and item.kind or item.source or "other"
+	local bucket = Bucket(run, key)
 	bucket.items = bucket.items + (item.value or 0) * count
 	bucket.market = bucket.market + worth * count
 	bucket.count = bucket.count + count
@@ -373,7 +484,7 @@ function Run.Loot(db, now, item)
 		if not entry then
 			entry = {
 				name = item.name, q = quality, n = 0, v = item.value or 0, w = worth, wt = 0,
-				b = item.bind, k = item.kind,
+				b = item.bind, k = item.kind, s = key,
 			}
 			run.loot[item.id] = entry
 		end
@@ -433,10 +544,15 @@ function Run.Destroyed(db, now, count, value, worth, itemID)
 	run.destroyed = (run.destroyed or 0) + count
 	run.destroyedValue = (run.destroyedValue or 0) + value * count
 	run.itemValue = math.max(0, run.itemValue - value * count)
-	-- Greys come off the mobs' share: that is where junk drops from.
-	local bucket = Bucket(run, "mob")
-	bucket.items = math.max(0, bucket.items - value * count)
-	bucket.market = math.max(0, bucket.market - lost)
+	-- They come off the share of the source they were looted from (`s` on the
+	-- loot entry); greys of a run saved before that came from mobs. "other" is
+	-- what is left over (Stats.RunBuckets), so it needs no change.
+	local key = entry and entry.s or "mob"
+	if key ~= "other" then
+		local bucket = Bucket(run, key)
+		bucket.items = math.max(0, bucket.items - value * count)
+		bucket.market = math.max(0, bucket.market - lost)
+	end
 	if run.marketValue then
 		run.marketValue = math.max(0, run.marketValue - lost)
 	end
@@ -447,7 +563,8 @@ end
 -- The player's money changed by `delta` copper. At a merchant it is a sale
 -- (or a repair bill); inside the instance a gain is looted coin. Anything else
 -- (mail, trades, the auction house) is not the farm's doing and is ignored.
--- `split` = { boss, mob, other } says how looted coin divides by source.
+-- `split` = { boss, mob, pick, box, other } says how looted coin divides by
+-- source. Outside, only a box's coin counts (a box opened on the way out).
 function Run.Money(db, now, delta, atMerchant, split)
 	local run = db.open
 	if not run or delta == 0 then
@@ -459,7 +576,11 @@ function Run.Money(db, now, delta, atMerchant, split)
 		else
 			run.spent = run.spent - delta
 		end
-	elseif run.inside and delta > 0 then
+	elseif delta > 0 and (run.inside or (split and (split.box or 0) > 0 and BoxTime(run, now))) then
+		if not run.inside then
+			split = { box = split.box }
+			delta = split.box
+		end
 		run.coin = run.coin + delta
 		split = split or { other = delta }
 		for source, amount in pairs(split) do
@@ -501,6 +622,28 @@ function Run.Corpses(db, now, corpses, bosses)
 		Touch(db, now)
 	end
 	return added, bossIDs
+end
+
+-- The player picked a pocket (one successful Pick Pocket cast).
+function Run.Picked(db, now)
+	local run = db.open
+	if run and run.inside then
+		run.picks = (run.picks or 0) + 1
+		Touch(db, now)
+	end
+	return run
+end
+
+-- The player opened a box from their bags (a loot window from an item).
+-- Returns the run that counted it, or nil (none open, or too long after the exit).
+function Run.Boxed(db, now)
+	local run = db.open
+	if not run or not (run.inside or BoxTime(run, now)) then
+		return nil
+	end
+	run.boxes = (run.boxes or 0) + 1
+	Touch(db, now)
+	return run
 end
 
 function Run.CombatStart(db, now)
