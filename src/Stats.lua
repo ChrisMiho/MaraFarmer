@@ -456,6 +456,15 @@ function Stats.Records(db, now)
 				rec.fastestFight[kill.id] = { fight = kill.fight, char = run.char }
 			end
 		end
+		local blues = 0
+		for quality, count in pairs(run.quality) do
+			if quality >= 3 then
+				blues = blues + count
+			end
+		end
+		if blues > 0 and (not rec.luckiestRun or blues > rec.luckiestRun.count) then
+			rec.luckiestRun = { count = blues, runID = run.id, char = run.char }
+		end
 		local skins = run.casts and run.casts.skin or 0
 		if skins > 0 and (not rec.mostSkins or skins > rec.mostSkins.count) then
 			rec.mostSkins = { count = skins, runID = run.id, char = run.char }
