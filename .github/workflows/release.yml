@@ -75,7 +75,7 @@ jobs:
 
       # -n "<zip name>:<CurseForge file name>". The packager's default
       # CurseForge name is the bare version; this puts the addon name first.
-      - uses: BigWigsMods/packager@v2.6.1
+      - uses: BigWigsMods/packager@v2.7.0
         with:
           args: -n "{package-name}-{project-version}:{package-name}-{project-version}"
         env:
