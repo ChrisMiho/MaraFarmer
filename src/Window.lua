@@ -40,7 +40,7 @@ local CELL_H = 50                                   -- a Records cell
 local LOOT_ROWS = 15
 local WHEEL, FADE, THEME_FADE = 40, 0.25, 0.3
 local COALESCE = 0.5 -- seconds a burst of tracker refreshes is gathered into one draw
-local ARROW_UP, ARROW_DOWN = "Interface\\Buttons\\Arrow-Up-Up", "Interface\\Buttons\\Arrow-Down-Up"
+local ARROW_UP, ARROW_DOWN = Kit.ARROW_UP, Kit.ARROW_DOWN
 local WHITE = { 1, 1, 1 }
 
 local TAB_LIST = {
@@ -112,25 +112,10 @@ end
 -- Panes: a scroll frame each, with pools of reusable regions
 --------------------------------------------------------------------------
 
-local function Thumb(pane)
-	local range = math.max(0, pane.height - VIEW)
-	if range <= 0 then
-		pane.thumb:Hide()
-		return
-	end
-	local size = math.max(16, VIEW * VIEW / pane.height)
-	local at = math.min(pane.scroll:GetVerticalScroll() or 0, range)
-	pane.thumb:SetHeight(size)
-	pane.thumb:ClearAllPoints()
-	pane.thumb:SetPoint("TOPLEFT", pane.scroll, "TOPRIGHT", 5, -(VIEW - size) * at / range)
-	pane.thumb:Show()
-end
+local Thumb, Begin, Get, Finish = Kit.Thumb, Kit.PoolBegin, Kit.PoolGet, Kit.PoolFinish
 
 local function Wheel(pane, delta)
-	local range = math.max(0, pane.height - VIEW)
-	local at = (pane.scroll:GetVerticalScroll() or 0) - delta * WHEEL
-	pane.scroll:SetVerticalScroll(math.min(math.max(at, 0), range))
-	Thumb(pane)
+	Kit.Wheel(pane, delta, WHEEL)
 end
 
 local function NewPane(key)
@@ -140,7 +125,7 @@ local function NewPane(key)
 	local content = CreateFrame("Frame", nil, scroll)
 	content:SetSize(INNER, VIEW)
 	scroll:SetScrollChild(content)
-	local pane = { key = key, scroll = scroll, content = content, pools = {}, height = 0 }
+	local pane = { key = key, scroll = scroll, content = content, pools = {}, height = 0, view = VIEW }
 	pane.thumb = Solid(scroll, "OVERLAY")
 	pane.thumb:SetWidth(3)
 	pane.thumb:Hide()
@@ -157,37 +142,6 @@ local function Pane(key)
 		panes[key] = NewPane(key)
 	end
 	return panes[key]
-end
-
-local function Begin(pane)
-	for _, pool in pairs(pane.pools) do
-		pool.used = 0
-	end
-end
-
--- The next free item of the pool `name`, made by create(pane) when there is none.
-local function Get(pane, name, create)
-	local pool = pane.pools[name]
-	if not pool then
-		pool = { items = {}, used = 0 }
-		pane.pools[name] = pool
-	end
-	pool.used = pool.used + 1
-	local item = pool.items[pool.used]
-	if not item then
-		item = create(pane)
-		pool.items[pool.used] = item
-	end
-	item:Show()
-	return item
-end
-
-local function Finish(pane)
-	for _, pool in pairs(pane.pools) do
-		for i = pool.used + 1, #pool.items do
-			pool.items[i]:Hide()
-		end
-	end
 end
 
 -- Puts a region's top left at (x, y) in the pane, y counting down from the top.

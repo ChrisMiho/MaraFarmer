@@ -1,22 +1,26 @@
 local _, ns = ...
 
 -- The settings window, opened from the panel's cog, the window's Settings button or
--- /mf config. Four small tabs (layout A of the settings mockup, chosen by the user):
---   Look    theme swatches; the panel's lock, click-through and animations; under
---           "More" the rarely used: show on run start, crest shimmer, reset position.
---   Sounds  on / off, the coin and cha-ching thresholds as chips, a test, pop-ups.
---   Loot    auction prices, and the grey-item options (src/Junk.lua keeps its rules).
---   Route   which bosses make a clear; under "Troubleshooting" the tracking notes.
--- Every control writes the same saved field, with the same side effect, as the one
--- column it replaced; the only new field is db.hud.settingsTab, the tab last open.
+-- /mf config. Four small tabs (settings mockup v3, approved by the user):
+--   Look    a theme list; the panel's lock, click-through, animations and drop
+--           cards; under "More" showing the panel on entering, and reset position.
+--   Sounds  on / off, and a small table: each boss loot sound, the gold and silver
+--           a drop must be worth for it (typed), and a button to hear it.
+--   Loot    auction prices; the grey-item limit, a check of the bags (how many
+--           greys can go, which the limit keeps) and Destroy next grey.
+--   Route   the dungeon, its bosses as a scrolling tick list (the last one in
+--           kill order in gold), quick picks; under "Troubleshooting" the notes.
+-- Every control writes a saved field that existed before; the only one the window
+-- adds is db.hud.settingsTab, the tab last open.
 --
 -- The window has one fixed size, tall enough for the fullest tab with its fold
--- open, so opening a fold moves nothing and nothing scrolls. A fold is always the
--- last thing on its tab. Folds start closed each time the window opens.
+-- open, so opening a fold moves nothing. A fold is always the last thing on its
+-- tab. Folds start closed each time the window opens.
 --
 -- Drawing: each control registers a drawer that inks it from the theme and shows
 -- its saved state, so a repaint (UI.ApplyTheme) and a change are the same Draw.
--- The chips come from View.Choices (tested); the rest is proven in game only.
+-- Typed amounts go through ns.ParseAmount and View.Thresholds, the bag check
+-- through Junk.Split (all tested); the rest is proven in game only.
 
 local Data, Theme, Anim, View = ns.Data, ns.Theme, ns.Anim, ns.View
 local Kit = ns.UI.Kit
@@ -30,13 +34,18 @@ local INNER = WIDTH - PAD * 2
 local HEADER, TABS, FOOTER = 28, 24, 30
 local TOP, BOTTOM = 10, 10                -- the body's margins
 local ROW, ROW_SUB = 24, 30               -- a row, and one with a line under its label
-local SECTION, SWATCH_H, CHIP_H, BOX_ROW = 20, 36, 16, 18
+local SECTION = 20
 local SWITCH_W, SWITCH_H, KNOB = 30, 16, 12
+local DROP_H, LIST_ROW, LIST_MAX = 22, 20, 8 -- a dropdown, its list's rows, the most shown at once
+local STRIP_W, STRIP_H = 34, 10           -- a theme's colour strip
+local BOX_W, BOX_H = 34, 18               -- a typed amount
+local SOUND_COL, PLAY = 92, 18            -- the sound table's amount column, its play buttons
+local BAG_H = 54                          -- a bag check box
+local BOSS_ROW, BOSS_VIEW = 18, 126       -- the route list: a row, and the height shown
+local WHEEL = 36
 local SLIDE, FADE, THEME_FADE = 0.15, 0.2, 0.3
 local WHITE = { 1, 1, 1 }
-
-local COIN = { 100, 1000, 5000, 10000 }
-local CHACHING = { 10000, 20000, 50000, 100000 }
+local PLAY_TEXTURE = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up"
 
 local TAB_LIST = {
 	{ key = "look", label = "Look" },
@@ -45,15 +54,13 @@ local TAB_LIST = {
 	{ key = "route", label = "Route" },
 }
 
--- Short names for the swatches; Theme.LABELS has the long ones for tooltips.
-local SWATCH_LABEL = { neutral = "Crystal", horde = "Horde", alliance = "Alliance" }
-
 local frame, theme
 local w = {}           -- the frame's fixed regions
 local panes = {}       -- by tab key
 local folds = {}       -- every collapsible, to close them on opening
 local drawers = {}     -- function(t, animate) for every control
 local current          -- the tab in front
+local dungeon = Data.dungeons[1] -- the dungeon the Route tab shows
 
 --------------------------------------------------------------------------
 -- Drawing
@@ -108,16 +115,25 @@ local function Section(pane, y, label)
 	return y - SECTION
 end
 
--- A row's label, with an optional smaller line under it. Returns the row's height.
-local function Label(row, label, sub, warn)
+-- A row's label, with an optional smaller line under it. `right` is the width kept
+-- clear for the row's control. The label never runs under it; a line that does not
+-- fit wraps, and the row grows. Returns the row's height.
+local function Label(row, label, sub, warn, right)
+	local width = INNER - (right or 0)
 	local text = Text(row, 12)
+	text:SetWidth(width)
 	text:SetText(label)
 	local note
+	local height = ROW
 	if sub then
 		text:SetPoint("TOPLEFT", 0, -3)
 		note = Text(row, 10)
 		note:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -2)
+		note:SetWidth(width)
+		note:SetWordWrap(true)
 		note:SetText(sub)
+		local lines = note:GetStringHeight() or 0
+		height = ROW_SUB + (lines > 16 and math.floor(lines - 10) or 0)
 	else
 		text:SetPoint("LEFT", 0, 0)
 	end
@@ -127,7 +143,7 @@ local function Label(row, label, sub, warn)
 			Ink(note, warn and t.neg or t.muted)
 		end
 	end
-	return sub and ROW_SUB or ROW
+	return height
 end
 
 -- The switch: a 30 x 16 track with a knob that slides 0.15 s (or jumps, with
@@ -175,7 +191,7 @@ local function SwitchRow(pane, y, label, sub, get, set, warn)
 	local row = CreateFrame("Button", nil, pane)
 	row:SetPoint("TOPLEFT", 0, y)
 	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
-	local height = Label(row, label, sub, warn)
+	local height = Label(row, label, sub, warn, SWITCH_W + 8)
 	row:SetHeight(height)
 	local hover = row:CreateTexture(nil, "HIGHLIGHT")
 	hover:SetAllPoints()
@@ -198,7 +214,7 @@ local function ButtonRow(pane, y, label, text, width, onClick, tip, danger)
 	local row = CreateFrame("Frame", nil, pane)
 	row:SetPoint("TOPLEFT", 0, y)
 	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
-	row:SetHeight(Label(row, label))
+	row:SetHeight(Label(row, label, nil, nil, width + 8))
 	local button = Kit.FlatButton(row, text, width, onClick)
 	button:SetPoint("RIGHT", 0, 0)
 	if tip then
@@ -210,144 +226,701 @@ local function ButtonRow(pane, y, label, text, width, onClick, tip, danger)
 	return y - ROW
 end
 
--- The four theme swatches: a two-colour bar and a name. The chosen one (Auto
--- when no valid theme is saved) has an accent2 border.
-local function Swatches(pane, y)
-	local defs = { { key = nil, label = "Auto", tip = "Follows your faction" } }
-	for _, key in ipairs(Theme.ORDER) do
-		defs[#defs + 1] = { key = key, label = SWATCH_LABEL[key] or key, tip = Theme.LABELS[key] }
+
+-- Muted text over several lines (`lines` of them, 13 px each).
+local function Lead(pane, y, text, lines)
+	local fs = Text(pane, 11)
+	fs:SetPoint("TOPLEFT", 0, y)
+	fs:SetWidth(INNER)
+	fs:SetWordWrap(true)
+	fs:SetText(text)
+	drawers[#drawers + 1] = function(t)
+		Ink(fs, t.muted)
 	end
-	local gap = 6
-	local width = math.floor((INNER - gap * (#defs - 1)) / #defs)
-	for i, def in ipairs(defs) do
-		local sw = CreateFrame("Button", nil, pane)
-		sw:SetSize(width, SWATCH_H)
-		sw:SetPoint("TOPLEFT", (i - 1) * (width + gap), y)
-		local bar = sw:CreateTexture(nil, "ARTWORK")
-		bar:SetPoint("TOPLEFT", 4, -5)
-		bar:SetPoint("TOPRIGHT", -4, -5)
-		bar:SetHeight(14)
-		local name = Text(sw, 9, "CENTER")
-		name:SetPoint("BOTTOM", 0, 4)
-		name:SetText(def.label)
-		local edges = Kit.Border(sw)
-		local hover = sw:CreateTexture(nil, "HIGHLIGHT")
-		hover:SetAllPoints()
-		hover:SetColorTexture(1, 1, 1, 0.05)
-		Tip(sw, def.tip)
-		sw:SetScript("OnClick", function()
-			ns.Protect(function()
-				ns.db.hud.theme = def.key
-				ns.UI.ApplyTheme()
-				Changed()
-			end)
-		end)
-		drawers[#drawers + 1] = function(t)
-			-- Auto shows the faction's theme.
-			local key = def.key or Theme.Key({}, ns.Call(UnitFactionGroup, "player"))
-			local own = Theme.Get(key)
-			Anim.Gradient(bar, "HORIZONTAL", Kit.Faded(own.accent, 1), Kit.Faded(own.accent2, 1))
-			local saved = ns.db.hud.theme
-			local valid = saved ~= nil and SWATCH_LABEL[saved] ~= nil
-			local on = def.key == nil and not valid or def.key ~= nil and def.key == saved
-			FillAll(edges, on and t.accent2 or WHITE, on and 1 or 0.12)
-			Ink(name, on and t.text or t.muted)
-		end
-	end
-	return y - SWATCH_H
+	return y - lines * 13
 end
 
--- Rounded-looking chips for a threshold: the presets, plus the saved value when
--- it is none of them (View.Choices). The chosen one is gold.
-local function Chips(pane, y, presets, get, set)
-	local pool = {}
-	local function Chip(i)
-		if pool[i] then
-			return pool[i]
+-- A box to type a whole number in. `commit(box)` runs when Enter is pressed or the
+-- box loses focus; Escape puts the saved value back. The drawer that owns the box
+-- fills it, and leaves it alone while it has focus.
+local function AmountBox(parent, letters, commit)
+	local box = CreateFrame("EditBox", nil, parent)
+	box:SetSize(BOX_W, BOX_H)
+	box:SetAutoFocus(false)
+	box:SetNumeric(true)
+	box:SetMaxLetters(letters)
+	box:SetFont(Kit.FONT, 11, "")
+	box:SetJustifyH("RIGHT")
+	box:SetTextInsets(2, 4, 0, 0)
+	box.bg = Solid(box, "BACKGROUND")
+	box.bg:SetAllPoints()
+	box.bg:SetColorTexture(0, 0, 0, 0.35)
+	box.edges = Kit.Border(box)
+	local function Edge(focused)
+		if theme then
+			FillAll(box.edges, focused and theme.accent2 or WHITE, focused and 1 or 0.18)
 		end
+	end
+	box:SetScript("OnEditFocusGained", function(self)
+		Edge(true)
+		self:HighlightText()
+	end)
+	box:SetScript("OnEnterPressed", function(self)
+		self:ClearFocus()
+	end)
+	box:SetScript("OnEscapePressed", function(self)
+		self.cancel = true
+		self:ClearFocus()
+	end)
+	box:SetScript("OnEditFocusLost", function(self)
+		Edge(false)
+		if self.cancel then
+			self.cancel = nil
+			Draw(false)
+			return
+		end
+		ns.Protect(commit, self)
+	end)
+	function box.Paint(t)
+		Ink(box, t.text)
+		Edge(box:HasFocus())
+	end
+	return box
+end
+
+-- A small "g" or "s" after an amount, in the coin's colour.
+local function CoinLetter(parent, letter)
+	local fs = Text(parent, 11)
+	fs:SetText(letter)
+	drawers[#drawers + 1] = function(t)
+		Ink(fs, letter == "g" and t.money.gold or t.money.silver)
+	end
+	return fs
+end
+
+local function Whole(copper)
+	return tostring(math.floor(copper / 10000)), tostring(math.floor(copper % 10000 / 100))
+end
+
+--------------------------------------------------------------------------
+-- The dropdown list: one shared list, opened under whichever dropdown was
+-- clicked. A screen-wide catcher behind it closes it on a click anywhere else,
+-- and on Escape.
+--------------------------------------------------------------------------
+
+local popup -- { catcher, list, scroll, content, thumb, pools, height, view }
+
+local function ClosePopup()
+	if popup then
+		popup.catcher:Hide()
+	end
+end
+
+-- The catcher eats keys while it is shown: Escape closes the list, every other key
+-- goes on to the game. Out of combat only; in combat the list closes on a click.
+local function OnKey(self, key)
+	local fighting = ns.Call(InCombatLockdown) == true
+	if key == "ESCAPE" then
+		if not fighting then
+			pcall(self.SetPropagateKeyboardInput, self, false)
+		end
+		ClosePopup()
+	elseif not fighting then
+		pcall(self.SetPropagateKeyboardInput, self, true)
+	end
+end
+
+local function NewListRow(owner)
+	local row = CreateFrame("Button", nil, owner.content)
+	row:SetHeight(LIST_ROW)
+	row.hover = row:CreateTexture(nil, "HIGHLIGHT")
+	row.hover:SetAllPoints()
+	row.strip = row:CreateTexture(nil, "ARTWORK")
+	row.strip:SetSize(STRIP_W, STRIP_H)
+	row.strip:SetPoint("LEFT", 8, 0)
+	row.text = Text(row, 12)
+	row.hint = Text(row, 9, "RIGHT")
+	row.hint:SetPoint("RIGHT", -8, 0)
+	row:SetScript("OnClick", function(self)
+		ClosePopup()
+		ns.Protect(self.pick, self.key)
+	end)
+	return row
+end
+
+local function Popup()
+	if popup then
+		return popup
+	end
+	local catcher = CreateFrame("Button", nil, frame)
+	catcher:SetAllPoints(UIParent)
+	catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+	catcher:EnableMouse(true)
+	catcher:SetScript("OnClick", ClosePopup)
+	catcher:SetScript("OnKeyDown", OnKey)
+	catcher:Hide()
+	local list = CreateFrame("Frame", nil, catcher)
+	list:EnableMouse(true) -- a click on the list's edge does not close it
+	list.bg = Solid(list, "BACKGROUND")
+	list.bg:SetAllPoints()
+	list.edges = Kit.Border(list)
+	local scroll = CreateFrame("ScrollFrame", nil, list)
+	scroll:SetPoint("TOPLEFT", 1, -1)
+	scroll:SetPoint("BOTTOMRIGHT", -1, 1)
+	local content = CreateFrame("Frame", nil, scroll)
+	scroll:SetScrollChild(content)
+	popup = { catcher = catcher, list = list, scroll = scroll, content = content, pools = {},
+		height = 0, view = 0, thumbX = -4 }
+	popup.thumb = Solid(scroll, "OVERLAY")
+	popup.thumb:SetWidth(2)
+	popup.thumb:Hide()
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta)
+		Kit.Wheel(popup, delta, LIST_ROW)
+	end)
+	return popup
+end
+
+-- Fills a strip with a theme's two colours, or hides it.
+local function Strip(tex, colours)
+	if colours then
+		Anim.Gradient(tex, "HORIZONTAL", Kit.Faded(colours[1], 1), Kit.Faded(colours[2], 1))
+		tex:Show()
+	else
+		tex:Hide()
+	end
+end
+
+-- Opens the list under `dd` with dd.items(): { { key, label, hint, strip, on } }.
+local function OpenList(dd)
+	local p = Popup()
+	local items = dd.items()
+	local width = dd:GetWidth()
+	Kit.PoolBegin(p)
+	for i, item in ipairs(items) do
+		local row = Kit.PoolGet(p, "row", NewListRow)
+		row.key, row.pick = item.key, dd.pick
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", p.content, "TOPLEFT", 0, -(i - 1) * LIST_ROW)
+		row:SetWidth(width - 2)
+		Strip(row.strip, item.strip)
+		row.text:ClearAllPoints()
+		row.text:SetPoint("LEFT", item.strip and row.strip or row, item.strip and "RIGHT" or "LEFT", 8, 0)
+		row.text:SetText(item.label)
+		row.hint:SetText(item.hint or "")
+		Ink(row.text, item.on and theme.accent2 or theme.text)
+		Ink(row.hint, theme.muted)
+		Fill(row.hover, theme.accent, 0.22)
+	end
+	Kit.PoolFinish(p)
+	local shown = math.min(#items, LIST_MAX)
+	p.height, p.view = #items * LIST_ROW, shown * LIST_ROW
+	p.content:SetSize(width - 2, p.height)
+	p.list:SetSize(width, p.view + 2)
+	p.list:ClearAllPoints()
+	p.list:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -2)
+	p.list.bg:SetColorTexture(0.05, 0.04, 0.07, 0.98)
+	FillAll(p.list.edges, theme.accent, 0.6)
+	Fill(p.thumb, theme.accent2, 0.6)
+	p.scroll:SetVerticalScroll(0)
+	Kit.Thumb(p)
+	local calm = ns.Call(InCombatLockdown) ~= true
+	pcall(p.catcher.EnableKeyboard, p.catcher, calm)
+	if calm then
+		pcall(p.catcher.SetPropagateKeyboardInput, p.catcher, true)
+	end
+	p.catcher:Show()
+	p.catcher:Raise()
+end
+
+-- A dropdown: the chosen item's strip, name and hint, and a down arrow. `items`
+-- and `pick` are as OpenList takes them.
+local function Dropdown(parent, items, pick)
+	local dd = CreateFrame("Button", nil, parent)
+	dd:SetHeight(DROP_H)
+	dd.items, dd.pick = items, pick
+	dd.bg = Solid(dd, "BACKGROUND")
+	dd.bg:SetAllPoints()
+	dd.bg:SetColorTexture(0, 0, 0, 0.25)
+	dd.edges = Kit.Border(dd)
+	dd.strip = dd:CreateTexture(nil, "ARTWORK")
+	dd.strip:SetSize(STRIP_W, STRIP_H)
+	dd.strip:SetPoint("LEFT", 8, 0)
+	dd.text = Text(dd, 12)
+	dd.hint = Text(dd, 9)
+	dd.hint:SetPoint("LEFT", dd.text, "RIGHT", 6, 0)
+	dd.arrow = dd:CreateTexture(nil, "OVERLAY")
+	dd.arrow:SetSize(14, 14)
+	dd.arrow:SetPoint("RIGHT", -4, -1)
+	dd.arrow:SetTexture(Kit.ARROW_DOWN)
+	dd:SetScript("OnEnter", function(self)
+		if theme then
+			FillAll(self.edges, theme.accent2, 1)
+		end
+	end)
+	dd:SetScript("OnLeave", function(self)
+		if theme then
+			FillAll(self.edges, WHITE, 0.16)
+		end
+	end)
+	dd:SetScript("OnClick", function(self)
+		ns.Protect(OpenList, self)
+	end)
+	drawers[#drawers + 1] = function(t)
+		local chosen
+		for _, item in ipairs(items()) do
+			if item.on then
+				chosen = item
+			end
+		end
+		chosen = chosen or {}
+		Strip(dd.strip, chosen.strip)
+		dd.text:ClearAllPoints()
+		dd.text:SetPoint("LEFT", chosen.strip and dd.strip or dd, chosen.strip and "RIGHT" or "LEFT", 8, 0)
+		dd.text:SetText(chosen.label or "")
+		dd.hint:SetText(chosen.hint or "")
+		Ink(dd.text, t.text)
+		Ink(dd.hint, t.muted)
+		FillAll(dd.edges, WHITE, 0.16)
+		dd.arrow:SetVertexColor(t.muted[1], t.muted[2], t.muted[3])
+	end
+	return dd
+end
+
+--------------------------------------------------------------------------
+-- Look
+--------------------------------------------------------------------------
+
+-- Auto first (it shows the faction's colours), then every theme in Theme.ORDER.
+-- Auto is chosen when no valid theme is saved.
+local function ThemeItems()
+	local saved = ns.db.hud.theme
+	local valid = saved ~= nil and Theme.LABELS[saved] ~= nil
+	local auto = Theme.Get(Theme.Key({}, ns.Call(UnitFactionGroup, "player")))
+	local list = { { key = "auto", label = "Auto (your faction)", strip = { auto.accent, auto.accent2 }, on = not valid } }
+	for _, key in ipairs(Theme.ORDER) do
+		local own = Theme.Get(key)
+		list[#list + 1] = {
+			key = key, label = Theme.LABELS[key] or key, strip = { own.accent, own.accent2 }, on = valid and saved == key,
+		}
+	end
+	return list
+end
+
+local function PickTheme(key)
+	ns.db.hud.theme = key ~= "auto" and key or nil
+	ns.UI.ApplyTheme()
+	Changed()
+end
+
+--------------------------------------------------------------------------
+-- Sounds
+--------------------------------------------------------------------------
+
+local function Dot(parent, x)
+	local dot = Solid(parent, "ARTWORK")
+	dot:SetSize(8, 8)
+	dot:SetPoint("LEFT", x, 0)
+	Kit.Round(parent, dot)
+	return dot
+end
+
+-- A play button: the sound `kind`, even when sounds are off.
+local function PlayButton(parent, kind)
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(PLAY, PLAY)
+	button:SetPoint("RIGHT", 0, 0)
+	button:SetNormalTexture(PLAY_TEXTURE)
+	local hover = button:CreateTexture(nil, "HIGHLIGHT")
+	hover:SetAllPoints()
+	hover:SetColorTexture(1, 1, 1, 0.12)
+	Tip(button, "Hear it")
+	button:SetScript("OnClick", function()
+		ns.Protect(ns.Sound.Hear, kind)
+	end)
+	return button
+end
+
+-- A row of the sound table: dot, name, what it plays at, and its play button.
+-- `which` is the threshold it edits ("good" or "great"), nil for the choir.
+local function SoundRow(pane, y, name, colour, kind, which)
+	local db = ns.db
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	row:SetHeight(ROW)
+	local dot = Dot(row, 0)
+	local label = Text(row, 12)
+	label:SetPoint("LEFT", 14, 0)
+	label:SetText(name)
+	PlayButton(row, kind)
+	if not which then
+		local any = Text(row, 11)
+		any:SetPoint("LEFT", SOUND_COL, 0)
+		any:SetText("any epic")
+		drawers[#drawers + 1] = function(t)
+			dot:SetVertexColor(colour(t))
+			Ink(label, t.text)
+			Ink(any, t.muted)
+		end
+		return y - ROW
+	end
+	local gold, silver
+	local function Commit()
+		local value = ns.ParseAmount(gold:GetText(), silver:GetText())
+		if value then
+			db.sounds.good, db.sounds.great = View.Thresholds(db.sounds.good, db.sounds.great, which, value)
+		end
+		Changed()
+	end
+	gold = AmountBox(row, 3, Commit)
+	gold:SetPoint("LEFT", SOUND_COL, 0)
+	local g = CoinLetter(row, "g")
+	g:SetPoint("LEFT", gold, "RIGHT", 2, 0)
+	silver = AmountBox(row, 2, Commit)
+	silver:SetWidth(BOX_W - 8)
+	silver:SetPoint("LEFT", g, "RIGHT", 4, 0)
+	local s = CoinLetter(row, "s")
+	s:SetPoint("LEFT", silver, "RIGHT", 2, 0)
+	local more = Text(row, 10)
+	more:SetPoint("LEFT", s, "RIGHT", 5, 0)
+	more:SetText("or more")
+	drawers[#drawers + 1] = function(t)
+		dot:SetVertexColor(colour(t))
+		Ink(label, t.text)
+		Ink(more, t.muted)
+		gold.Paint(t)
+		silver.Paint(t)
+		local goldText, silverText = Whole(db.sounds[which])
+		if not gold:HasFocus() then
+			gold:SetText(goldText)
+		end
+		if not silver:HasFocus() then
+			silver:SetText(silverText)
+		end
+	end
+	return y - ROW
+end
+
+local function SoundTable(pane, y)
+	local head1, head2 = Text(pane, 9), Text(pane, 9)
+	head1:SetPoint("TOPLEFT", 0, y)
+	head1:SetText("Sound")
+	head2:SetPoint("TOPLEFT", SOUND_COL, y)
+	head2:SetText("Plays when a drop is worth")
+	drawers[#drawers + 1] = function(t)
+		Ink(head1, t.muted)
+		Ink(head2, t.muted)
+	end
+	y = y - 14
+	y = SoundRow(pane, y, "Coin", function(t)
+		return t.money.silver[1], t.money.silver[2], t.money.silver[3]
+	end, "coin", "good")
+	y = SoundRow(pane, y, "Cha-ching", function(t)
+		return t.money.gold[1], t.money.gold[2], t.money.gold[3]
+	end, "chaching", "great")
+	y = SoundRow(pane, y, "Choir", function()
+		return Kit.QualityColour(4)
+	end, "epic", nil)
+	return y
+end
+
+--------------------------------------------------------------------------
+-- Loot
+--------------------------------------------------------------------------
+
+-- The grey-item limit: whole gold, 0 allowed. Saved as copper in db.junkKeep.
+local function KeepRow(pane, y)
+	local db = ns.db
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	local height = Label(row, "Never destroy a grey worth over", "at auction", nil, BOX_W + 16)
+	row:SetHeight(height)
+	local g = CoinLetter(row, "g")
+	g:SetPoint("RIGHT", 0, 0)
+	local box = AmountBox(row, 3, function(self)
+		local value = ns.ParseAmount(self:GetText(), "")
+		if value then
+			db.junkKeep = value
+		end
+		Changed()
+	end)
+	box:SetPoint("RIGHT", g, "LEFT", -2, 0)
+	drawers[#drawers + 1] = function(t)
+		box.Paint(t)
+		if not box:HasFocus() then
+			box:SetText(tostring(math.floor((db.junkKeep or 0) / 10000)))
+		end
+	end
+	return y - height
+end
+
+-- One box of the bag check: a big number, a word after it, and a line under.
+local function CheckBox(pane, x, y, width, word)
+	local box = CreateFrame("Frame", nil, pane)
+	box:SetSize(width, BAG_H)
+	box:SetPoint("TOPLEFT", x, y)
+	box.bg = Solid(box, "BACKGROUND")
+	box.bg:SetAllPoints()
+	box.number = Text(box, 16)
+	box.number:SetPoint("TOPLEFT", 8, -6)
+	box.word = Text(box, 11)
+	box.word:SetPoint("BOTTOMLEFT", box.number, "BOTTOMRIGHT", 4, 1)
+	box.word:SetText(word)
+	box.sub = Text(box, 9)
+	box.sub:SetPoint("TOPLEFT", 8, -26)
+	box.sub:SetWidth(width - 16)
+	box.sub:SetHeight(22)
+	box.sub:SetWordWrap(true)
+	box.sub:SetJustifyV("TOP")
+	return box
+end
+
+-- How many greys can go and which the limit keeps (Junk.Check, the list the
+-- button takes from), then the button itself.
+local function BagCheck(pane, y)
+	local half = math.floor((INNER - 8) / 2)
+	local can = CheckBox(pane, 0, y, half, "can be destroyed")
+	can.sub:SetText("greys you looted in Maraudon, worth under the limit")
+	local kept = CheckBox(pane, half + 8, y, INNER - half - 8, "kept")
+	y = y - BAG_H - 8
+
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	row:SetHeight(ROW)
+	local note = Text(row, 10)
+	note:SetPoint("LEFT", 0, 0)
+	local button = Kit.FlatButton(row, "Destroy next grey", 112, function()
+		ns.Junk.DestroyNext()
+		Draw(false)
+	end)
+	button:SetPoint("RIGHT", 0, 0)
+	Tip(button, "Destroys one grey you looted in Maraudon, worth under the limit. It cannot be undone.")
+
+	drawers[#drawers + 1] = function(t)
+		local split = ns.Junk.Check()
+		Fill(can.bg, WHITE, 0.04)
+		Fill(kept.bg, WHITE, 0.04)
+		can.number:SetText(tostring(split.can))
+		kept.number:SetText(tostring(#split.kept))
+		local first = split.kept[1]
+		kept.sub:SetText(first and (first.name .. " - worth " .. ns.Gold(first.ah) .. " at auction") or "none")
+		Ink(can.number, t.text)
+		Ink(kept.number, t.muted)
+		for _, box in ipairs({ can, kept }) do
+			Ink(box.word, t.text)
+			Ink(box.sub, t.muted)
+		end
+		local any = split.can > 0
+		note:SetText(any and "One per click." or "Nothing left to destroy.")
+		Ink(note, t.muted)
+		if any then
+			button:Enable()
+		else
+			button:Disable()
+		end
+		button:SetAlpha(any and 1 or 0.4)
+		Kit.PaintButton(button, t, t.neg)
+	end
+	return y - ROW
+end
+
+--------------------------------------------------------------------------
+-- Route
+--------------------------------------------------------------------------
+
+local function DungeonItems()
+	local list = {}
+	for _, d in ipairs(Data.dungeons) do
+		local here = d.instanceID == Data.instanceID and ns.Tracker.InMaraudon()
+		list[#list + 1] = { key = d.key, label = d.name, hint = here and "you're here" or nil, on = d == dungeon }
+	end
+	return list
+end
+
+local function PickDungeon(key)
+	for _, d in ipairs(Data.dungeons) do
+		if d.key == key then
+			dungeon = d
+		end
+	end
+	Draw(false)
+end
+
+-- The last boss on the route in kill order, or nil for an empty route.
+local function LastOnRoute()
+	local last
+	for _, id in ipairs(dungeon.order) do
+		if ns.db.route[id] then
+			last = id
+		end
+	end
+	return last
+end
+
+local function NewBossRow(list)
+	local row = CreateFrame("Button", nil, list.content)
+	row:SetHeight(BOSS_ROW)
+	row.n = Text(row, 9, "RIGHT")
+	row.n:SetWidth(14)
+	row.n:SetPoint("LEFT", 0, 0)
+	row.box = Solid(row, "ARTWORK")
+	row.box:SetSize(11, 11)
+	row.box:SetPoint("LEFT", 22, 0)
+	local edge = CreateFrame("Frame", nil, row)
+	edge:SetAllPoints(row.box)
+	row.edges = Kit.Border(edge)
+	row.text = Text(row, 12)
+	row.text:SetPoint("LEFT", row.box, "RIGHT", 8, 0)
+	local hover = row:CreateTexture(nil, "HIGHLIGHT")
+	hover:SetAllPoints()
+	hover:SetColorTexture(1, 1, 1, 0.04)
+	row:EnableMouseWheel(true)
+	row:SetScript("OnMouseWheel", function(_, delta)
+		Kit.Wheel(list, delta, WHEEL)
+	end)
+	row:SetScript("OnClick", function(self)
+		ns.Protect(function()
+			ns.db.route[self.id] = not ns.db.route[self.id] or nil
+			Changed()
+		end)
+	end)
+	return row
+end
+
+-- The dungeon's bosses in kill order, as a scrolling tick list of fixed height.
+local function BossList(pane, y)
+	local holder = CreateFrame("Frame", nil, pane)
+	holder:SetPoint("TOPLEFT", 0, y)
+	holder:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	holder:SetHeight(BOSS_VIEW + 8)
+	local edges = Kit.Border(holder)
+	local scroll = CreateFrame("ScrollFrame", nil, holder)
+	scroll:SetPoint("TOPLEFT", 6, -4)
+	scroll:SetPoint("BOTTOMRIGHT", -12, 4)
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetSize(INNER - 18, BOSS_VIEW)
+	scroll:SetScrollChild(content)
+	local list = { scroll = scroll, content = content, pools = {}, height = 0, view = BOSS_VIEW }
+	list.thumb = Solid(scroll, "OVERLAY")
+	list.thumb:SetWidth(2)
+	list.thumb:Hide()
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta)
+		Kit.Wheel(list, delta, WHEEL)
+	end)
+	drawers[#drawers + 1] = function(t)
+		FillAll(edges, WHITE, 0.06)
+		Fill(list.thumb, t.accent2, 0.6)
+		local last = LastOnRoute()
+		Kit.PoolBegin(list)
+		for i, id in ipairs(dungeon.order) do
+			local row = Kit.PoolGet(list, "boss", NewBossRow)
+			row.id = id
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * BOSS_ROW)
+			row:SetWidth(INNER - 18)
+			row.n:SetText(tostring(i))
+			row.text:SetText(dungeon.bosses[id] or ("Boss #" .. tostring(id)))
+			local on = ns.db.route[id] and true or false
+			local colour = id == last and t.money.gold or t.accent2
+			Fill(row.box, on and colour or WHITE, on and 1 or 0)
+			FillAll(row.edges, on and colour or WHITE, on and 1 or 0.3)
+			Ink(row.n, t.muted)
+			Ink(row.text, id == last and t.money.gold or on and t.text or t.muted)
+		end
+		Kit.PoolFinish(list)
+		list.height = #dungeon.order * BOSS_ROW
+		content:SetHeight(math.max(list.height, BOSS_VIEW))
+		scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll() or 0, math.max(0, list.height - BOSS_VIEW)))
+		Kit.Thumb(list)
+	end
+	return y - BOSS_VIEW - 8
+end
+
+-- "The run is cleared when <boss> dies.", the boss in gold, on one line.
+local function ClearLine(pane, y)
+	local fs = Text(pane, 11)
+	fs:SetPoint("TOPLEFT", 0, y)
+	fs:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	drawers[#drawers + 1] = function(t)
+		local last = LastOnRoute()
+		if last then
+			fs:SetText("The run is cleared when " .. Code(t.money.gold) .. (dungeon.bosses[last] or "?")
+				.. "|r dies.")
+		else
+			fs:SetText("No route: runs are never marked cleared.")
+		end
+		Ink(fs, t.muted)
+	end
+	return y - 16
+end
+
+local function SetRoute(ids)
+	local route = ns.db.route
+	for id in pairs(route) do
+		route[id] = nil
+	end
+	for _, id in ipairs(ids) do
+		route[id] = true
+	end
+	Changed()
+end
+
+-- "Quick picks:" and its chips.
+local function QuickPicks(pane, y)
+	local label = Text(pane, 10)
+	label:SetPoint("TOPLEFT", 0, y - 3)
+	label:SetText("Quick picks:")
+	local picks = {
+		{ "Full clear", function()
+			return dungeon.order
+		end },
+		{ "Last boss only", function()
+			return { dungeon.order[#dungeon.order] }
+		end },
+		{ "None", function()
+			return {}
+		end },
+	}
+	local anchor, chips = label, {}
+	for _, pick in ipairs(picks) do
 		local chip = CreateFrame("Button", nil, pane)
-		chip:SetHeight(CHIP_H)
+		chip:SetHeight(16)
 		chip.text = Text(chip, 10, "CENTER")
 		chip.text:SetPoint("CENTER", 0, 0)
+		chip.text:SetText(pick[1])
+		chip:SetWidth(math.floor(chip.text:GetStringWidth() + 0.5) + 16)
+		chip:SetPoint("LEFT", anchor, "RIGHT", anchor == label and 6 or 5, 0)
 		chip.edges = Kit.Border(chip)
-		local hover = chip:CreateTexture(nil, "HIGHLIGHT")
-		hover:SetAllPoints()
-		hover:SetColorTexture(1, 1, 1, 0.06)
-		-- Only the extra chip (a saved amount that is no preset) has a tooltip.
 		chip:SetScript("OnEnter", function(self)
-			if self.custom then
-				GameTooltip:SetOwner(self, "ANCHOR_TOP")
-				GameTooltip:SetText("your saved amount", 1, 1, 1, 1, true)
-				GameTooltip:Show()
+			if theme then
+				FillAll(self.edges, theme.money.gold, 1)
+				Ink(self.text, theme.money.gold)
 			end
 		end)
-		chip:SetScript("OnLeave", function()
-			GameTooltip:Hide()
+		chip:SetScript("OnLeave", function(self)
+			if theme then
+				FillAll(self.edges, WHITE, 0.16)
+				Ink(self.text, theme.text)
+			end
 		end)
-		chip:SetScript("OnClick", function(self)
-			ns.Protect(function()
-				set(self.value)
-				Changed()
-			end)
+		chip:SetScript("OnClick", function()
+			ns.Protect(SetRoute, pick[2]())
 		end)
-		pool[i] = chip
-		return chip
+		chips[#chips + 1] = chip
+		anchor = chip
 	end
 	drawers[#drawers + 1] = function(t)
-		local x = 0
-		local list = View.Choices(presets, get())
-		for i, choice in ipairs(list) do
-			local chip = Chip(i)
-			chip.value = choice.value
-			chip.custom = i > #presets
-			chip.text:SetText(choice.label)
-			chip:SetWidth(math.floor(chip.text:GetStringWidth() + 0.5) + 14)
-			chip:ClearAllPoints()
-			chip:SetPoint("TOPLEFT", x, y)
-			x = x + chip:GetWidth() + 4
-			FillAll(chip.edges, choice.on and t.money.gold or WHITE, choice.on and 1 or 0.14)
-			Ink(chip.text, choice.on and t.money.gold or t.muted)
-			chip:Show()
-		end
-		for i = #list + 1, #pool do
-			pool[i]:Hide()
+		Ink(label, t.muted)
+		for _, chip in ipairs(chips) do
+			FillAll(chip.edges, WHITE, 0.16)
+			Ink(chip.text, t.text)
 		end
 	end
-	return y - CHIP_H - 4
-end
-
--- The route bosses as tick boxes in two columns. An empty route is allowed.
-local function Bosses(pane, y)
-	local half = INNER / 2
-	for i, id in ipairs(Data.order) do
-		local column = (i - 1) % 2
-		local row = math.floor((i - 1) / 2)
-		local button = CreateFrame("Button", nil, pane)
-		button:SetSize(half - 6, BOX_ROW)
-		button:SetPoint("TOPLEFT", column * half, y - row * BOX_ROW)
-		local box = Solid(button, "ARTWORK")
-		box:SetSize(11, 11)
-		box:SetPoint("LEFT", 0, 0)
-		local frameBox = CreateFrame("Frame", nil, button)
-		frameBox:SetAllPoints(box)
-		local edges = Kit.Border(frameBox)
-		local text = Text(button, 11)
-		text:SetPoint("LEFT", box, "RIGHT", 6, 0)
-		text:SetText(Data.bosses[id] or ("Boss #" .. tostring(id)))
-		button:SetScript("OnClick", function()
-			ns.Protect(function()
-				ns.db.route[id] = not ns.db.route[id] or nil
-				Changed()
-			end)
-		end)
-		drawers[#drawers + 1] = function(t)
-			local on = ns.db.route[id] and true or false
-			Fill(box, on and t.accent2 or WHITE, on and 1 or 0)
-			FillAll(edges, on and t.accent2 or WHITE, on and 1 or 0.3)
-			Ink(text, on and t.text or t.muted)
-		end
-	end
-	return y - math.ceil(#Data.order / 2) * BOX_ROW
+	return y - 22
 end
 
 -- A fold: "+ Label" that shows what follows it. Returns the frame to build its
@@ -403,7 +976,10 @@ local Contents = {} -- each tab's contents, by key: Contents[key](pane) -> its f
 function Contents.look(pane)
 	local db = ns.db
 	local y = Section(pane, 0, "Theme")
-	y = Swatches(pane, y) - 8
+	local picker = Dropdown(pane, ThemeItems, PickTheme)
+	picker:SetPoint("TOPLEFT", 0, y)
+	picker:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	y = y - DROP_H - 10
 	y = Section(pane, y, "Panel")
 	y = SwitchRow(pane, y, "Lock in place", nil, function()
 		return db.hud.locked
@@ -415,24 +991,25 @@ function Contents.look(pane)
 	end, function(on)
 		ns.UI.SetClickThrough(on)
 	end)
-	y = SwitchRow(pane, y, "Animations", nil, function()
+	y = SwitchRow(pane, y, "Animations", 'counting up, fades, floating "+gold"', function()
 		return not db.hud.reduceMotion
 	end, function(on)
 		db.hud.reduceMotion = not on
 	end)
+	y = SwitchRow(pane, y, "Drop cards", "a card under the panel for blue, epic or valuable drops", function()
+		return db.hud.toasts ~= false
+	end, function(on)
+		db.hud.toasts = on
+	end)
 	local more
 	more, y = Fold(pane, y, "More")
-	y = SwitchRow(more, y, "Show the panel when a run starts", nil, function()
-		return db.hud.auto
-	end, function(on)
-		db.hud.auto = on
-	end)
-	y = SwitchRow(more, y, "Crest shimmer", nil, function()
-		return db.hud.shimmer
-	end, function(on)
-		db.hud.shimmer = on
-	end)
-	y = ButtonRow(more, y, "Put the panel back", "Reset position", 96, function()
+	y = SwitchRow(more, y, "Show the panel when I enter the dungeon", "brings it back if you hid it with /mf",
+		function()
+			return db.hud.auto
+		end, function(on)
+			db.hud.auto = on
+		end)
+	y = ButtonRow(more, y, "Put the panel back where it started", "Reset position", 96, function()
 		ns.UI.ResetPosition()
 		ns.UI.Show()
 	end)
@@ -441,68 +1018,48 @@ end
 
 function Contents.sound(pane)
 	local db = ns.db
-	local y = SwitchRow(pane, 0, "Sounds", "boss loot only, one per loot window", function()
+	local y = SwitchRow(pane, 0, "Sounds", "for boss loot; one sound per loot window, the best", function()
 		return db.sounds.on
 	end, function(on)
 		db.sounds.on = on
 	end)
-	y = Section(pane, y - 4, "Coin for a drop worth")
-	y = Chips(pane, y, COIN, function()
-		return db.sounds.good
-	end, function(value)
-		-- The coin never sits above the cha-ching: Sound checks the cha-ching
-		-- first, so the coin could never play.
-		db.sounds.good = value
-		if db.sounds.great < value then
-			db.sounds.great = value
-		end
-	end)
-	y = Section(pane, y - 6, "Cha-ching for a drop worth")
-	y = Chips(pane, y, CHACHING, function()
-		return db.sounds.great
-	end, function(value)
-		db.sounds.great = value
-		if db.sounds.good > value then
-			db.sounds.good = value
-		end
-	end)
-	y = ButtonRow(pane, y - 6, "Hear them", "Test sounds", 84, function()
-		ns.Sound.Test()
-	end, "An epic always plays its own sound, a choir.")
-	y = SwitchRow(pane, y, "Pop up good drops", nil, function()
-		return db.hud.toasts ~= false
-	end, function(on)
-		db.hud.toasts = on
-	end)
+	y = Section(pane, y - 4, "Boss loot sounds")
+	y = SoundTable(pane, y)
+	y = Lead(pane, y - 8, "Cheaper drops play nothing.", 1)
+	y = Lead(pane, y - 1, "Cha-ching is never set below Coin.", 1)
 	return -y
 end
 
 function Contents.loot(pane)
 	local db = ns.db
-	local y = SwitchRow(pane, 0, "Use auction prices", "Auctionator, after the 5% cut", function()
+	local y = Section(pane, 0, "Prices")
+	y = SwitchRow(pane, y, "Use auction prices", "Auctionator, after the 5% auction house cut", function()
 		return db.useAuction
 	end, function(on)
 		db.useAuction = on
 	end)
 	y = Section(pane, y - 4, "Grey items")
-	y = SwitchRow(pane, y, "Destroy greys as I loot", "cannot be undone", function()
-		return db.junkAuto
-	end, function(on)
-		db.junkAuto = on
-		if on then
-			ns.Junk.Auto()
-		end
-	end, true)
-	y = ButtonRow(pane, y, "Bags full now?", "Destroy greys", 96, function()
-		ns.Junk.Sweep(true)
-	end, "Destroys the grey items in your bags that you looted in Maraudon. Other greys are left alone.", true)
+	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your Maraudon greys"
+		.. " one at a time. It cannot be undone.", 3)
+	y = KeepRow(pane, y - 2)
+	y = BagCheck(pane, y - 6)
 	return -y
 end
 
 function Contents.route(pane)
 	local db = ns.db
-	local y = Section(pane, 0, "A run is cleared when these are dead")
-	y = Bosses(pane, y)
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, 0)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	row:SetHeight(DROP_H)
+	Label(row, "Dungeon", nil, nil, INNER - 60)
+	local drop = Dropdown(row, DungeonItems, PickDungeon)
+	drop:SetPoint("LEFT", 64, 0)
+	drop:SetPoint("RIGHT", 0, 0)
+	local y = Section(pane, -DROP_H - 8, "Bosses on your route")
+	y = BossList(pane, y)
+	y = ClearLine(pane, y - 6)
+	y = QuickPicks(pane, y - 4)
 	local trouble
 	trouble, y = Fold(pane, y, "Troubleshooting")
 	y = SwitchRow(trouble, y, "Print tracking notes in chat", nil, function()
@@ -554,6 +1111,7 @@ local function Select(key)
 	end
 	Kit.PaintTabs(w.tabs, current, theme)
 	if changed and frame:IsShown() then
+		Draw(false) -- the bag check may be out of date
 		Anim.FadeIn(panes[key], FADE, 3)
 	end
 end
@@ -569,6 +1127,7 @@ local function Build()
 	frame:RegisterForDrag("LeftButton")
 	frame:SetScript("OnDragStart", frame.StartMoving)
 	frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+	frame:SetScript("OnHide", ClosePopup)
 	frame:Hide()
 	if UISpecialFrames then
 		tinsert(UISpecialFrames, "MaraFarmerSettings") -- Escape closes it
@@ -629,6 +1188,13 @@ local function Build()
 		tallest = math.max(tallest, height)
 	end
 	frame:SetSize(WIDTH, HEADER + TABS + 1 + TOP + tallest + BOTTOM + FOOTER + 1)
+
+	-- Loot moving in or out of the bags updates the bag check while it is in front.
+	ns.On("BAG_UPDATE_DELAYED", function()
+		if frame:IsShown() and current == "loot" then
+			Draw(false)
+		end
+	end)
 end
 
 --------------------------------------------------------------------------
@@ -651,6 +1217,13 @@ function Settings.Toggle()
 	Select(ns.db.hud.settingsTab)
 	Draw(false)
 	frame:Show()
+end
+
+-- Redraws while open: after a grey is destroyed (src/Junk.lua).
+function Settings.Refresh()
+	if frame and frame:IsShown() then
+		Draw(false)
+	end
 end
 
 -- Repaints in the chosen theme while open (called by UI.ApplyTheme), staying on

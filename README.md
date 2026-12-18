@@ -35,8 +35,8 @@ number yet.
 | `/mf runs [n]` | The last n runs |
 | `/mf bosses`, `/mf mobs`, `/mf loot` | The breakdowns |
 | `/mf route [boss]` | List, or add / remove, the bosses that make a full clear |
-| `/mf config` | Settings: sounds, drop values, which bosses make a clear, theme and motion (the panel's cog) |
-| `/mf junk` | Destroy the grey items you looted in Maraudon |
+| `/mf config` | Settings: theme and the panel, sounds and their amounts, prices and grey items, which bosses make a clear (the panel's cog) |
+| `/mf junk` | Destroy the next grey item you looted in Maraudon |
 | `/mf sound`, `/mf sound test` | Turn sounds on or off; hear each one |
 | `/mf end` | Close the current run now |
 | `/mf pos` | Put the panel back where it started |
@@ -53,9 +53,10 @@ With click-through on, the panel ignores the mouse except its cog, which still o
   price after the 5% cut; soulbound and quest items count at vendor. Auction prices
   come from Auctionator's last scan, so a figure they raised is marked "est": nothing
   is sold until it sells. Tooltips give the vendor-only figure.
-- Destroying greys is off until you turn it on in the settings. It only touches grey
-  items the addon saw you loot in Maraudon, and never a stack Auctionator prices at
-  1g or more. Destroyed items cannot be restored.
+- Greys are only destroyed when you click (Destroy next grey in the settings, or
+  `/mf junk`), one per click: the game allows no more. It only touches grey items the
+  addon saw you loot in Maraudon, and never a stack Auctionator prices at your limit
+  (1g unless you change it) or more. Destroyed items cannot be restored.
 - A new run starts when you walk back in alive after killing a boss. Walking in as a
   ghost continues the run you died in.
 

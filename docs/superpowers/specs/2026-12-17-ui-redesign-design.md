@@ -316,10 +316,10 @@ One shared OnUpdate driver handles tweens. AnimationGroups handle fades and slid
 | Drop toast sliding in and fading after 4 s | | kept, no slide |
 | Tab change fade-in | 0.25 s | off |
 | Theme repaint | 0.3 s | instant |
-| Crest shimmer when idle, every 30 s | | off; the setting defaults to off |
 
 Settings (`src/Settings.lua`) gain: theme (Auto by faction / Neutral / Horde /
 Alliance), reduce motion, lock panel, click-through, and drop pop-ups on or off.
+(The crest shimmer that was here was removed in settings v3.)
 
 ## Saved data changes (all additive)
 

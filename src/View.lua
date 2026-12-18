@@ -22,7 +22,7 @@ local _, ns = ...
 -- The tabs: Overview answers "where did the gold come from" (header, one row per
 -- source, top items); Runs holds the per-run table plus the kill-times timeline
 -- and the gold-per-run chart; Loot and Records are as named.
--- View.Choices and View.Thresholds serve the settings window's sound thresholds.
+-- View.Thresholds serves the settings window's typed sound amounts.
 
 local Run, Stats, Data = ns.Run, ns.Stats, ns.Data
 
@@ -496,26 +496,6 @@ function View.ShareLine(db, now, sessionID)
 		line = line .. " (est. AH prices)"
 	end
 	return line:sub(1, 255)
-end
-
--- The choices for a threshold (the settings' chips): the presets in order, then
--- the saved value when it is none of them, so an old save still shows what it
--- plays at. Labels drop zero parts: "1s", "2g", "5s 50c".
-function View.Choices(presets, current)
-	local list, found = {}, false
-	local function Add(value)
-		local label = ns.Gold(value):gsub(" 00[sc]$", "")
-		local on = value == current
-		found = found or on
-		list[#list + 1] = { value = value, label = label, on = on }
-	end
-	for _, value in ipairs(presets) do
-		Add(value)
-	end
-	if current ~= nil and not found then
-		Add(current)
-	end
-	return list
 end
 
 -- The two sound thresholds after one is typed: `which` is "good" (the coin) or

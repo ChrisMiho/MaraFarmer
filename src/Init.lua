@@ -16,15 +16,14 @@ ns.defaults = {
 	hud = {
 		shown = true, auto = true, rx = 620, ry = 260,
 		reduceMotion = false, locked = false, clickThrough = false,
-		toasts = true, shimmer = false, tab = "overview", settingsTab = "look",
+		toasts = true, tab = "overview", settingsTab = "look",
 	},
 	debug = false,
 	-- copper a drop must be worth for the coin sound (good) and the cha-ching (great)
 	sounds = { on = true, good = 100, great = 20000, version = 3 },
 	useAuction = true, -- value drops at Auctionator's price when it beats the vendor
 	junk = {},         -- grey item ids looted in the instance (see src/Junk.lua)
-	junkAuto = false,  -- destroy those greys automatically
-	junkKeep = 10000,  -- ...but never a stack worth this much copper at auction
+	junkKeep = 10000,  -- never destroy a grey stack worth this much copper at auction
 	-- route is filled from Data.defaultRoute on first load; an emptied route is kept
 }
 
@@ -258,7 +257,7 @@ local function Help()
 	print("  /mf route [boss] - list, or add / remove, the bosses that make a full clear")
 	print("  /mf history - the window (pick a session at its top);  /mf new - end this session")
 	print("  /mf config - settings (also the cog on the panel)")
-	print("  /mf junk - destroy the grey items you looted in Maraudon")
+	print("  /mf junk - destroy the next grey item you looted in Maraudon")
 	print("  /mf sound - turn sounds on or off;  /mf sound test - hear each one")
 	print("  /mf end - close the current run now;  /mf pos - put the panel back")
 	print("  /mf debug - print each tracked event;  /mf wipe confirm - delete all saved runs")
@@ -294,7 +293,7 @@ SlashCmdList["MARAFARMER"] = function(msg)
 	elseif command == "config" or command == "settings" or command == "options" then
 		ns.Settings.Toggle()
 	elseif command == "junk" then
-		ns.Junk.Sweep(true)
+		ns.Junk.DestroyNext()
 	elseif command == "sound" then
 		if rest == "test" then
 			ns.Sound.Test()

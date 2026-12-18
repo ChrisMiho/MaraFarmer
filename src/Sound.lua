@@ -72,6 +72,13 @@ local function Emit(kind)
 	end
 end
 
+-- One sound, played even when sounds are off: the settings' play buttons.
+function Sound.Hear(kind)
+	if Sound.kits[kind] or Sound.files[kind] then
+		Emit(kind)
+	end
+end
+
 function Sound.Play(kind)
 	if (Sound.kits[kind] or Sound.files[kind]) and ns.db.sounds.on then
 		Emit(kind)

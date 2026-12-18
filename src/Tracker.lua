@@ -53,6 +53,9 @@ local function InMaraudon()
 	return false
 end
 
+-- Whether the player is in Maraudon now (the settings' "you're here").
+Tracker.InMaraudon = InMaraudon
+
 local function Announce(closed)
 	if not closed then
 		return
@@ -306,7 +309,6 @@ local function RecordItem(link, count, retried, source, gathering)
 	end
 	if item.quality == 0 then
 		ns.Junk.Note(item.id)
-		ns.Junk.Auto()
 	end
 	Changed()
 end
@@ -522,7 +524,6 @@ function Tracker.Start()
 	end)
 	ns.On("PLAYER_REGEN_ENABLED", function()
 		Run.CombatEnd(ns.db, ns.Now())
-		ns.Junk.Auto()
 		Changed()
 	end)
 	ns.On("PLAYER_DEAD", function()

@@ -35,8 +35,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   and raw gold picked up, each with its share of the run and what it adds per run and per
   hour. Only professions you use are listed. Gathered materials are tallied by name.
 - Themes: Auto follows your faction, or pick Maraudon Crystal, Horde or Alliance. Settings
-  also hold reduce motion, lock the panel, click-through, drop pop-ups and a crest
-  shimmer.
+  also hold animations, lock the panel, click-through and drop cards.
 - Reports in chat: `/mf stats`, `/mf session`, `/mf runs`, `/mf bosses`, `/mf mobs`,
   `/mf loot`. `/mf reset` resets the instance, like the panel's reset button.
 - `/mf route` sets which bosses make a full clear (Gizlock, Rotgrip and Princess
@@ -51,12 +50,23 @@ Versions follow [Semantic Versioning](https://semver.org/).
   and gathered materials stay silent. Drops from one loot window play one sound,
   the best of them. `/mf sound` turns them off, `/mf sound test`
   plays them.
-- Optional: destroy the grey items you loot in Maraudon as you go, or with the Destroy
-  greys button in Settings, Loot (`/mf junk`). Off by default; only greys looted there are touched.
-  A destroyed grey comes off your gold at the value it was counted at.
+- Destroy the grey items you loot in Maraudon, one per click, with Destroy next grey in
+  Settings, Loot (or `/mf junk`). Only greys looted there are touched, and never one
+  worth more at auction than the limit you set. A destroyed grey comes off your gold at
+  the value it was counted at.
 - Settings window (the cog on the panel, or `/mf config`) in four small tabs: Look
-  (theme swatches, lock, click-through and animations, with the rarer panel options
-  under More), Sounds (on or off, the coin and cha-ching amounts as one-click choices,
-  a test, and pop-ups), Loot (auction prices and grey items) and Route (which bosses
-  make a full clear, with tracking notes under Troubleshooting). It opens on the tab
-  you last used, follows the theme, and changes save at once.
+  (theme, lock, click-through, animations and drop cards, with the rarer panel options
+  under More), Sounds (on or off, and each boss loot sound with what triggers it),
+  Loot (auction prices and grey items) and Route (which bosses make a full clear, with
+  tracking notes under Troubleshooting). It opens on the tab you last used, follows the
+  theme, and changes save at once.
+- The theme is picked from a list, each with its colour strip, so more themes fit.
+- The coin and cha-ching amounts are typed in gold and silver, so any amount works; each
+  sound has a button to hear it, even with sounds off. Cha-ching is never set below Coin.
+- Loot shows a bag check: how many greys can be destroyed, how many your limit keeps
+  (and the first of them with its auction worth). The limit is typed in whole gold.
+- Route picks the dungeon from a list (Maraudon for now), shows the bosses in kill order
+  with the last one on your route in gold and one line saying which boss clears the run,
+  and has quick picks: full clear, last boss only, none.
+- Removed: destroying greys automatically as you loot (the game only allows it on a
+  click), and the crest shimmer.

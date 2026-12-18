@@ -38,6 +38,13 @@ local Data = {
 }
 ns.Data = Data
 
+-- The dungeons the settings' Route tab offers, in list order. Only dungeons the
+-- tracker supports belong here; today that is Maraudon alone. Each names its
+-- instance id, its bosses and the order a full clear meets them.
+Data.dungeons = {
+	{ key = "maraudon", name = "Maraudon", instanceID = Data.instanceID, bosses = Data.bosses, order = Data.order },
+}
+
 -- The gathering professions, in display order. `spell` is the cast the client
 -- reports (any rank has the same name), `unit` what one cast yields a count of.
 -- Everything that tracks gathering loops over this list, so a new profession is

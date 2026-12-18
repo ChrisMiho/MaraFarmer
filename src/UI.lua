@@ -28,7 +28,6 @@ local BUTTON_HEIGHT = 18
 local TWEEN, TOAST_TIME = 0.45, 4
 local FULL_REFRESH = 15            -- seconds between rebuilds while nothing happens
 local COALESCE = 0.25              -- seconds a burst of tracker changes is gathered into one rebuild
-local SHIMMER_EVERY = 30
 local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
@@ -285,20 +284,16 @@ local function BuildHeader()
 	w.rule:SetHeight(2)
 
 	-- The crest: a square texture for the faction emblems, a round-masked one for
-	-- the neutral gem. The box clips the idle shimmer.
+	-- the neutral gem.
 	local box = CreateFrame("Frame", nil, frame)
 	box:SetSize(16, 16)
 	box:SetPoint("LEFT", w.header, "LEFT", 6, 0)
-	pcall(box.SetClipsChildren, box, true)
 	w.box = box
 	w.crest = box:CreateTexture(nil, "ARTWORK")
 	w.crest:SetAllPoints()
 	w.crestRound = box:CreateTexture(nil, "ARTWORK")
 	w.crestRound:SetAllPoints()
 	Round(box, w.crestRound)
-	w.shimmer = Shine(box, 10, 16, 0.7)
-	w.shimmer:SetPoint("RIGHT", box, "LEFT")
-	w.shimmerAnim = Sweep(w.shimmer, 26, 1.2)
 
 	w.settings = IconButton("Interface\\Buttons\\UI-OptionsButton", "Settings", function()
 		ns.Settings.Toggle()
@@ -909,8 +904,67 @@ local function PaintTabs(tabs, current, t)
 	end
 end
 
+-- Pools of reusable regions on `owner` (a table with a `pools` field): PoolBegin
+-- before a draw, PoolGet for each region the draw needs (made by create(owner)
+-- when the pool has none free), PoolFinish to hide the ones not used this time.
+local function PoolBegin(owner)
+	for _, pool in pairs(owner.pools) do
+		pool.used = 0
+	end
+end
+
+local function PoolGet(owner, name, create)
+	local pool = owner.pools[name]
+	if not pool then
+		pool = { items = {}, used = 0 }
+		owner.pools[name] = pool
+	end
+	pool.used = pool.used + 1
+	local item = pool.items[pool.used]
+	if not item then
+		item = create(owner)
+		pool.items[pool.used] = item
+	end
+	item:Show()
+	return item
+end
+
+local function PoolFinish(owner)
+	for _, pool in pairs(owner.pools) do
+		for i = pool.used + 1, #pool.items do
+			pool.items[i]:Hide()
+		end
+	end
+end
+
+-- A scrolling list's thumb and mouse wheel. `pane` has `scroll` (the ScrollFrame),
+-- `thumb` (a texture), `height` (its content's height) and `view` (what shows).
+local function Thumb(pane)
+	local view = pane.view
+	local range = math.max(0, pane.height - view)
+	if range <= 0 then
+		pane.thumb:Hide()
+		return
+	end
+	local size = math.max(16, view * view / pane.height)
+	local at = math.min(pane.scroll:GetVerticalScroll() or 0, range)
+	pane.thumb:SetHeight(size)
+	pane.thumb:ClearAllPoints()
+	pane.thumb:SetPoint("TOPLEFT", pane.scroll, "TOPRIGHT", pane.thumbX or 5, -(view - size) * at / range)
+	pane.thumb:Show()
+end
+
+local function Wheel(pane, delta, step)
+	local range = math.max(0, pane.height - pane.view)
+	local at = (pane.scroll:GetVerticalScroll() or 0) - delta * step
+	pane.scroll:SetVerticalScroll(math.min(math.max(at, 0), range))
+	Thumb(pane)
+end
+
 -- The builders src/Window.lua and src/Settings.lua share, so the frames draw alike.
 UI.Kit = {
+	ARROW_UP = "Interface\\Buttons\\Arrow-Up-Up", ARROW_DOWN = "Interface\\Buttons\\Arrow-Down-Up",
+	PoolBegin = PoolBegin, PoolGet = PoolGet, PoolFinish = PoolFinish, Thumb = Thumb, Wheel = Wheel,
 	FONT = FONT, Text = Text, Solid = Solid, Ink = Ink, Fill = Fill, FillAll = FillAll, Code = Code,
 	Border = Border, Round = Round, Faded = Faded, QualityColour = QualityColour,
 	FlatButton = FlatButton, PaintButton = PaintButton, Crest = Crest, PaintCrest = PaintCrest,
@@ -935,12 +989,6 @@ local function Tick(elapsed)
 		local run = ns.db.open
 		if run and model and model.runID == run.id then
 			w.timer:SetText(ns.Duration(Run.Time(run, now)))
-		end
-	end
-	if elapsed.shimmer >= SHIMMER_EVERY then
-		elapsed.shimmer = 0
-		if ns.db.hud.shimmer then
-			Play(w.shimmer, w.shimmerAnim)
 		end
 	end
 end
@@ -976,12 +1024,12 @@ local function Build()
 	end
 	BuildToast()
 
-	-- Once a second: the timer, and now and then a full rebuild and the shimmer.
-	local since, elapsed = 0, { full = 0, shimmer = 0 }
+	-- Once a second: the timer, and now and then a full rebuild.
+	local since, elapsed = 0, { full = 0 }
 	frame:SetScript("OnUpdate", function(_, dt)
 		since = since + dt
 		if since >= 1 then
-			elapsed.full, elapsed.shimmer = elapsed.full + since, elapsed.shimmer + since
+			elapsed.full = elapsed.full + since
 			since = 0
 			ns.Protect(Tick, elapsed)
 		end

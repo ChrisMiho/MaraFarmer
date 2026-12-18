@@ -79,9 +79,10 @@ but not yet played.
   Runs, Records). Each item shows one best-of figure; tooltips show vendor only. A
   profession row shows only for a profession the character has used.
 - `src/Junk.lua` destroys the player's items, which cannot be undone. Its rules (grey
-  only, only ids looted in the instance, off by default, verify after each sweep) are
-  the feature; do not widen them without the user asking, and keep `Junk.Allowed`
-  covered by tests.
+  only, only ids looted in the instance, under the worth limit, one item per click,
+  verify after each destroy) are the feature; do not widen them without the user
+  asking, and keep `Junk.Allowed` and `Junk.Split` covered by tests. The client refuses
+  a destroy without a click, so there is no automatic destroy.
 - Gold (`Run.Gold`) is vendor value only. Auction prices are estimates from a scan and
   must never be folded into it. The figure shown is `Run.Market`: per item the better of
   vendor and auction after the 5% cut, vendor for soulbound and quest items.
