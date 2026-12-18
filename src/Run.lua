@@ -208,6 +208,25 @@ function Run.Time(run, now)
 	return run.clearAt or Run.Duration(run, now)
 end
 
+-- Brings a save from before runs knew their dungeon up to date: every run
+-- without one was Maraudon, the one route was Maraudon's (db.route becomes
+-- db.routes.maraudon, kept as the player left it, even empty), and the one
+-- instance name was the open run's. Safe to run on every load.
+function Run.Migrate(db)
+	for _, run in ipairs(type(db.runs) == "table" and db.runs or {}) do
+		run.dungeon = run.dungeon or ns.Data.DEFAULT
+	end
+	if db.open then
+		db.open.dungeon = db.open.dungeon or ns.Data.DEFAULT
+		db.open.instanceName = db.open.instanceName or db.instanceName
+	end
+	if type(db.route) == "table" then
+		db.routes = type(db.routes) == "table" and db.routes or {}
+		db.routes[ns.Data.DEFAULT] = db.routes[ns.Data.DEFAULT] or db.route
+	end
+	db.route, db.instanceName = nil, nil
+end
+
 -- Closes an open run nobody has touched for a long time (logged out mid-run).
 function Run.CloseStale(db, now)
 	local run = db.open

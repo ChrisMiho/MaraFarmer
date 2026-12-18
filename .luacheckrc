@@ -25,6 +25,7 @@ globals = {
 read_globals = {
 	"Auctionator",
 	"C_Container",
+	"C_Map",
 	"C_Spell",
 	"ClearCursor",
 	"DeleteCursorItem",

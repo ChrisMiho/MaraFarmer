@@ -894,6 +894,7 @@ end
 
 local function RunTip(r)
 	TipTitle("Run " .. r.number)
+	TipPair("Dungeon", r.dungeon or "?")
 	TipPair("Character", r.char or "?")
 	TipPair("Started", r.started)
 	if r.best then
@@ -902,8 +903,13 @@ local function RunTip(r)
 	if r.open then
 		TipLine("In progress", theme.accent2)
 	end
-	if not r.cleared then
-		TipLine("Not cleared: the time runs to the last kill or the exit")
+	if not r.cleared and r.routed then
+		TipLine("Not cleared: the time runs to the exit")
+	elseif not r.routed then
+		TipLine("No route: the time runs from entry to exit")
+	end
+	if r.elsewhere then
+		TipLine("Another dungeon: its boss times are not in these columns")
 	end
 	if r.cycleValue and r.timeValue then
 		TipPair("Cycle", r.cycle .. " (run " .. r.time .. " + between "

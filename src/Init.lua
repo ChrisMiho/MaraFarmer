@@ -30,7 +30,9 @@ ns.defaults = {
 	lastInstance = {}, -- [character] = name of the last other dungeon entered
 	junk = {},         -- grey item ids looted in the instance (see src/Junk.lua)
 	junkKeep = 10000,  -- never destroy a grey stack worth this much copper at auction
-	-- route is filled from Data.defaultRoute on first load; an emptied route is kept
+	-- routes[dungeon key] is made from the dungeon's default when first asked for
+	-- (Data.Route); an emptied route is kept. learned[dungeon key] holds bosses
+	-- and names the dungeon data lacks (Data.Learn).
 }
 
 local function ApplyDefaults(db, defaults)
@@ -69,12 +71,7 @@ local function LoadSaved()
 	if type(db.hud) == "table" then
 		db.hud.x, db.hud.y = nil, nil
 	end
-	if type(db.route) ~= "table" then
-		db.route = {}
-		for id in pairs(Data.defaultRoute) do
-			db.route[id] = true
-		end
-	end
+	Run.Migrate(db)
 	ns.db = db
 	Run.CloseStale(db, ns.Now())
 end
@@ -102,7 +99,7 @@ local function PrintStats(sessionOnly)
 	local db, now = ns.db, ns.Now()
 	local s = Stats.Compute(db, now, sessionOnly and db.session and db.session.id or nil)
 	if s.runs == 0 then
-		ns.Print("No runs recorded yet. Walk into Maraudon to start one.")
+		ns.Print("No runs recorded yet. Walk into a dungeon to start one.")
 		return
 	end
 	ns.Print((sessionOnly and "This session" or "All time") .. ": " .. s.runs .. " runs, "
@@ -151,8 +148,8 @@ local function PrintRuns(count)
 	ns.Print("Last " .. math.min(count, #runs) .. " of " .. #runs .. " runs:")
 	for i = math.max(1, #runs - count + 1), #runs do
 		local run = runs[i]
-		print(string.format("  #%d  %s  %s  %s  %d bosses, %d extra mobs%s",
-			run.id, date("%m-%d %H:%M", run.startAt), ns.Duration(Run.Time(run, now)),
+		print(string.format("  #%d  %s  %s  %s  %s  %d bosses, %d extra mobs%s",
+			run.id, date("%m-%d %H:%M", run.startAt), Data.Name(Run.Dungeon(run), ns.db), ns.Duration(Run.Time(run, now)),
 			ns.Money(Run.Gold(run)), #run.kills, run.trashTotal,
 			run.clearAt and (", clear " .. ns.Duration(run.clearAt)) or ""))
 	end
@@ -186,7 +183,7 @@ local function PrintMobs()
 	ns.Print(string.format("Extra mobs looted: %d over %d runs (%.1f a run).",
 		s.trashTotal, s.runs, s.avgTrash))
 	for _, npc in ipairs(Sorted(s.trash, function(count) return count end)) do
-		print(string.format("  %s: %d", ns.db.npcNames[npc] or ("NPC " .. npc), s.trash[npc]))
+		print(string.format("  %s: %d", ns.db.npcNames[npc] or Data.mobs[npc] or ("NPC " .. npc), s.trash[npc]))
 	end
 end
 
@@ -229,23 +226,32 @@ local function PrintLoot()
 	end
 end
 
+-- The route of the dungeon the player is in, else of the last run's dungeon.
 local function Route(text)
 	local db = ns.db
+	local key = ns.Tracker.CurrentDungeon() or Run.Focus(db)
+	local dungeon = Data.Get(key, db)
+	local route = Data.Route(db, key)
 	if text ~= "" then
-		local id = Data.Find(text)
+		local id = Data.Find(text, key, db)
 		if not id then
-			ns.Print("No Maraudon boss matches \"" .. text .. "\".")
+			ns.Print("No " .. dungeon.name .. " boss matches \"" .. text .. "\".")
 			return
 		end
-		db.route[id] = not db.route[id] or nil
+		route[id] = not route[id] or nil
 	end
 	local names = {}
-	for _, id in ipairs(Data.order) do
-		if db.route[id] then
-			names[#names + 1] = Data.bosses[id]
+	for _, id in ipairs(dungeon.order) do
+		if route[id] then
+			names[#names + 1] = dungeon.bosses[id]
 		end
 	end
-	ns.Print("A run counts as cleared after: " .. (#names > 0 and table.concat(names, ", ") or "(nothing)")
+	if #names == 0 then
+		ns.Print(dungeon.name .. ": no route, so a run is timed from entry to exit."
+			.. " Add a boss with /mf route <boss name>.")
+		return
+	end
+	ns.Print(dungeon.name .. ": a run counts as cleared after " .. table.concat(names, ", ")
 		.. ". Change with /mf route <boss name>.")
 end
 
@@ -256,14 +262,14 @@ end
 local function Help()
 	ns.Print("version " .. ns.Version())
 	print("  /mf - show or hide the tracker panel;  /mf full - open the window")
-	print("  /mf reset - reset the instance (from outside Maraudon)")
+	print("  /mf reset - reset the instance (from outside the dungeon)")
 	print("  /mf stats - all-time numbers;  /mf session - this session's")
 	print("  /mf runs [n] - the last n runs (10 by default)")
 	print("  /mf bosses,  /mf mobs,  /mf loot - the breakdowns")
-	print("  /mf route [boss] - list, or add / remove, the bosses that make a full clear")
+	print("  /mf route [boss] - this dungeon's route: list, or add / remove a boss that makes a clear")
 	print("  /mf history - the window (pick a session at its top);  /mf new - end this session")
 	print("  /mf config - settings (also the cog on the panel)")
-	print("  /mf junk - destroy the next grey item you looted in Maraudon")
+	print("  /mf junk - destroy the next grey item you looted in a dungeon")
 	print("  /mf sound - turn sounds on or off;  /mf sound test - hear each one")
 	print("  /mf end - close the current run now;  /mf pos - put the panel back")
 	print("  /mf debug - print each tracked event;  /mf wipe confirm - delete all saved runs")

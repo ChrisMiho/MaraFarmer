@@ -294,6 +294,20 @@ function ns.NpcID(guid)
 	return nil
 end
 
+-- The instance copy a creature GUID belongs to: its fifth field (the zone's
+-- unique id), which changes when the instance is reset. nil for anything that
+-- is not a creature. NovaInstanceTracker reads the same field for the same reason.
+function ns.CopyID(guid)
+	if type(guid) ~= "string" then
+		return nil
+	end
+	local kind, copy = guid:match("^(%a+)%-[^-]*%-[^-]*%-[^-]*%-([^-]*)%-%d+")
+	if (kind == "Creature" or kind == "Vehicle") and copy ~= "" then
+		return copy
+	end
+	return nil
+end
+
 --------------------------------------------------------------------------
 -- Events and timers
 --------------------------------------------------------------------------

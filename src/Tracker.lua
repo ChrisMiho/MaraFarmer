@@ -12,10 +12,18 @@ local _, ns = ...
 --     dead mob cannot be recognised by looking at it, and its name cannot be
 --     learned: /mf mobs lists creature ids;
 --   * gold is the change in the player's money, sorted by where it happened.
---   * entries into other dungeons, other dungeons' resets and the game's "too many
---     instances" message feed src/Lockout.lua (the hourly entry cap).
--- None of this has been confirmed against a real run yet; /mf debug prints each
--- event as it is handled.
+--   * entries into raids, resets and the game's "too many instances" message feed
+--     src/Lockout.lua (the hourly entry cap); dungeon entries are the runs;
+--   * every party instance is a dungeon run (src/Data.lua says which; one it has
+--     no entry for is tracked under its instance id, and its bosses are learned
+--     from the encounter events);
+--   * a Pick Pocket cast makes the next loot window a pickpocket, which counts no
+--     corpse and no boss kill; a window whose source is an item is a box opened
+--     from the bags, credited to the open run even after walking out;
+--   * creature GUIDs carry the instance copy, which tells a reset instance from a
+--     re-entry into the same one (Run.Copy).
+-- The Maraudon parts are confirmed by real runs; the rest is not yet (written for
+-- the any-dungeon change, Dec 18); /mf debug prints each event as it is handled.
 
 local Run, Data = ns.Run, ns.Data
 
@@ -40,31 +48,49 @@ end
 -- Where the player is
 --------------------------------------------------------------------------
 
-local function InMaraudon()
-	local ok, name, kind, _, _, _, _, _, instanceID = pcall(GetInstanceInfo)
-	if not ok then
-		return false
+-- The player's map id, which tells Scarlet Monastery's wings apart, or nil.
+local function MapID()
+	if not (C_Map and C_Map.GetBestMapForUnit) then
+		return nil
 	end
-	instanceID, kind, name = ns.Plain(instanceID), ns.Plain(kind), ns.Plain(name)
-	if instanceID == Data.instanceID and kind ~= "none" then
-		if type(name) == "string" and name ~= "" then
-			ns.db.instanceName = name
-		end
-		return true
-	end
-	return false
+	local id = ns.Plain(ns.Call(C_Map.GetBestMapForUnit, "player"))
+	return type(id) == "number" and id or nil
 end
 
--- Whether the player is in Maraudon now (the settings' "you're here").
-Tracker.InMaraudon = InMaraudon
+-- The dungeon the player is in, as a Data key, and the instance's name; nil
+-- outside a dungeon (raids are not runs).
+local function CurrentDungeon()
+	local ok, name, kind, _, _, _, _, _, instanceID = pcall(GetInstanceInfo)
+	if not ok then
+		return nil
+	end
+	instanceID, kind, name = ns.Plain(instanceID), ns.Plain(kind), ns.Plain(name)
+	if kind ~= "party" then
+		return nil
+	end
+	local key = Data.Resolve(instanceID, MapID())
+	if key then
+		Data.LearnName(ns.db, key, name)
+	end
+	return key, type(name) == "string" and name or nil
+end
+
+-- The dungeon the player is in now (the settings' "you're here"), or nil.
+Tracker.CurrentDungeon = CurrentDungeon
+
+-- The route of the open run's dungeon.
+local function OpenRoute()
+	return Data.Route(ns.db, Run.Dungeon(ns.db.open))
+end
 
 local function Announce(closed)
 	if not closed then
 		return
 	end
-	local line = string.format("Run #%d: %s in %s", closed.id, ns.Money(Run.Gold(closed)),
+	local key = Run.Dungeon(closed)
+	local line = string.format("Run #%d, %s: %s in %s", closed.id, Data.Name(key, ns.db), ns.Money(Run.Gold(closed)),
 		ns.Duration(Run.Time(closed, closed.endAt)))
-	if not closed.clearAt then
+	if not closed.clearAt and next(Data.Route(ns.db, key)) then
 		line = line .. " (not a full clear)"
 	end
 	ns.Print(line .. ".")
@@ -73,14 +99,16 @@ end
 function Tracker.CheckZone()
 	local db = ns.db
 	local now = ns.Now()
-	if InMaraudon() then
+	local key, instanceName = CurrentDungeon()
+	if key then
 		local ghost = ns.Call(UnitIsDeadOrGhost, "player") == true
-		local run, what, closed = Run.Enter(db, now, Char(), ghost)
+		local run, what, closed = Run.Enter(db, now, Char(), ghost, key)
+		run.instanceName = instanceName or run.instanceName
 		if what ~= "same" then
-			ns.Debug("enter", what, "run", run.id)
+			ns.Debug("enter", what, "run", run.id, key)
 			Announce(closed)
 			if what == "new" then
-				ns.Print("Run #" .. run.id .. " started.")
+				ns.Print("Run #" .. run.id .. " started in " .. Data.Name(run.dungeon, db) .. ".")
 				if ns.UI and db.hud.auto then
 					ns.UI.Show()
 				end
@@ -90,15 +118,12 @@ function Tracker.CheckZone()
 		if Run.Leave(db, now) then
 			ns.Debug("left the instance")
 		end
-		-- Another dungeon counts against the hourly cap too (src/Lockout.lua).
-		-- On the first frame of a load screen InMaraudon() can be false while the
-		-- instance already reads as Maraudon: its run counts that entry, so skip it.
-		local ok, name, kind, _, _, _, _, _, instanceID = pcall(GetInstanceInfo)
+		-- A raid counts against the hourly cap too (src/Lockout.lua); dungeons are
+		-- counted by their runs.
+		local ok, name, kind = pcall(GetInstanceInfo)
 		if ok then
-			name, kind, instanceID = ns.Plain(name), ns.Plain(kind), ns.Plain(instanceID)
-			local maraudon = instanceID == Data.instanceID or name == (db.instanceName or "Maraudon")
-			if (kind == "party" or kind == "raid") and not maraudon
-				and type(name) == "string" and name ~= "" then
+			name, kind = ns.Plain(name), ns.Plain(kind)
+			if kind == "raid" and type(name) == "string" and name ~= "" then
 				local counted = ns.Lockout.Note(db, now, Char(), name)
 				ns.Debug("instance entry", name, counted)
 			end
@@ -115,7 +140,7 @@ end
 -- event can be told apart afterwards.
 local function BossKilled(bossID, name, soft, via)
 	local db = ns.db
-	local run, kill, closed = Run.BossKill(db, ns.Now(), bossID, name, db.route, soft)
+	local run, kill, closed = Run.BossKill(db, ns.Now(), bossID, name, OpenRoute(), soft)
 	Announce(closed)
 	if not kill then
 		return
@@ -125,7 +150,7 @@ local function BossKilled(bossID, name, soft, via)
 	if run.clearAt == kill.at then
 		local best
 		for _, other in ipairs(db.runs) do
-			if other.clearAt and (not best or other.clearAt < best) then
+			if other.clearAt and Run.Dungeon(other) == run.dungeon and (not best or other.clearAt < best) then
 				best = other.clearAt
 			end
 		end
@@ -140,10 +165,28 @@ local function BossKilled(bossID, name, soft, via)
 	Changed()
 end
 
+-- The boss key for an encounter in the open run's dungeon. One the data does not
+-- know is learned, so it can be put on a route and shows up by name.
+local function EncounterBoss(encounterID, name)
+	local run = ns.db.open
+	if not (run and run.inside) then
+		return nil
+	end
+	local key = Run.Dungeon(run)
+	local bossID = Data.Boss(encounterID, name, key, ns.db)
+	if not bossID then
+		bossID = Data.Learn(ns.db, key, encounterID, name)
+		if bossID then
+			ns.Debug("learned boss", bossID, name, "in", key)
+		end
+	end
+	return bossID, bossID and Data.BossName(bossID, key, ns.db, name)
+end
+
 local function OnEncounterStart(encounterID, name)
 	encounterID, name = ns.Plain(encounterID), ns.Plain(name)
 	ns.Debug("ENCOUNTER_START", encounterID, name)
-	local bossID = Data.Boss(encounterID, name)
+	local bossID = EncounterBoss(encounterID, name)
 	if not bossID then
 		return
 	end
@@ -158,18 +201,18 @@ local function OnEncounterEnd(encounterID, name, _, _, success)
 	if success ~= 1 and success ~= true then
 		return
 	end
-	local bossID = Data.Boss(encounterID, name)
+	local bossID, bossName = EncounterBoss(encounterID, name)
 	if bossID then
-		BossKilled(bossID, Data.bosses[bossID], false, "encounter")
+		BossKilled(bossID, bossName, false, "encounter")
 	end
 end
 
 local function OnBossKill(encounterID, name)
 	encounterID, name = ns.Plain(encounterID), ns.Plain(name)
 	ns.Debug("BOSS_KILL", encounterID, name)
-	local bossID = Data.Boss(encounterID, name)
+	local bossID, bossName = EncounterBoss(encounterID, name)
 	if bossID then
-		BossKilled(bossID, Data.bosses[bossID], false, "bosskill")
+		BossKilled(bossID, bossName, false, "bosskill")
 	end
 end
 
@@ -190,7 +233,7 @@ function Tracker.AuctionPrice(link, bindType)
 	if type(api) ~= "table" or type(api.GetAuctionPriceByItemLink) ~= "function" then
 		return nil
 	end
-	local ok, price = pcall(api.GetAuctionPriceByItemLink, "MaraFarmer", link)
+	local ok, price = pcall(api.GetAuctionPriceByItemLink, ns.name, link)
 	price = ok and ns.Plain(price)
 	if type(price) == "number" and price > 0 then
 		return price
@@ -212,6 +255,15 @@ local GATHER_WINDOW = 4                -- seconds after the cast its loot window
 local GATHER_KEEP = 10                 -- seconds that window's items wait for their loot lines
 local gather = { at = 0, items = {} }
 
+-- Pick Pocket opens a loot window on a living creature. The first window after
+-- the cast is the pocket's, and the second report of that same window
+-- (LOOT_READY, then LOOT_OPENED) comes from the same creatures, so they are
+-- remembered for a moment. Without this the mob would count as a looted corpse,
+-- and a pickpocketed boss as a kill.
+local PICK_WINDOW = 3 -- seconds after the cast its loot window opens in
+local PICK_SAME = 2   -- seconds the window's creatures are remembered for
+local pick = { at = 0, waiting = false, guids = {}, seenAt = 0 }
+
 local function SpellName(spellID)
 	local get = (C_Spell and C_Spell.GetSpellName) or GetSpellInfo
 	local name = ns.Call(get, spellID)
@@ -224,6 +276,13 @@ local function OnSpellcast(unit, _, spellID)
 		return
 	end
 	local name = SpellName(spellID)
+	if name and name == SpellName(Data.PICK_POCKET) then
+		pick.at, pick.waiting = ns.Now(), true
+		Run.Picked(ns.db, ns.Now())
+		ns.Debug("picked a pocket")
+		Changed()
+		return
+	end
 	local kind
 	for _, entry in ipairs(Data.gathering) do
 		if name and name == SpellName(entry.spell) then
@@ -309,8 +368,11 @@ local function RecordItem(link, count, retried, source, gathering)
 		source = source,
 	}
 	local run = Run.Loot(ns.db, ns.Now(), item)
+	if not run then
+		return -- not the farm's: looted outside, and not from a box
+	end
 	local worth = Run.Worth(item)
-	if run and ns.UI then
+	if ns.UI then
 		-- The bucket Run.Loot put it in: the gathering kind, else where it dropped.
 		-- Protected: a drawing error must not cost the sound or the junk check below.
 		ns.Protect(ns.UI.Gained, item.kind or item.source or "other", worth * count)
@@ -332,7 +394,8 @@ end
 
 local function OnLootMessage(text)
 	text = ns.Plain(text)
-	if type(text) ~= "string" or not (ns.db.open and ns.db.open.inside) then
+	-- Outside, an open run still takes a box's loot (Run.Loot decides).
+	if type(text) ~= "string" or not ns.db.open then
 		return
 	end
 	local link, count = ns.ParseLoot(text, LOOT_ITEM_SELF_MULTIPLE, LOOT_ITEM_SELF)
@@ -344,9 +407,11 @@ end
 -- Dead creatures, from the loot window or from a unit seen dead. Each GUID is
 -- counted once per run however often it is reported.
 function Tracker.Count(corpses, via)
-	local added, bossIDs = Run.Corpses(ns.db, ns.Now(), corpses, Data.bosses)
+	local key = Run.Dungeon(ns.db.open)
+	local bosses = Data.Get(key, ns.db).bosses
+	local added, bossIDs = Run.Corpses(ns.db, ns.Now(), corpses, bosses)
 	for _, bossID in ipairs(bossIDs) do
-		BossKilled(bossID, Data.bosses[bossID], true, via)
+		BossKilled(bossID, Data.BossName(bossID, key, ns.db), true, via)
 	end
 	if added > 0 then
 		ns.Debug("counted", added, "extra mob(s) via", via)
@@ -356,10 +421,12 @@ end
 
 local oddGuids = 0
 
--- A GUID that is a string but not a creature we can read: note a few, so the
--- client's GUID format can be checked from the saved log.
+-- A GUID that is a string but not one we can read: note a few, so the client's
+-- GUID format can be checked from the saved log. Chests (GameObject) and boxes
+-- (Item) are expected.
 local function NoteOdd(guid, where)
-	if type(guid) == "string" and oddGuids < 5 and not guid:find("^Player") then
+	if type(guid) == "string" and oddGuids < 5 and not guid:find("^Player")
+		and not guid:find("^GameObject") and not guid:find("^Item") then
 		oddGuids = oddGuids + 1
 		ns.Debug("unreadable guid from", where, guid)
 	end
@@ -367,12 +434,36 @@ end
 
 -- The corpses the open loot window is for. One loot window covers every corpse
 -- in reach, and one slot can come from several of them.
+-- Whether this window is a pickpocket: the first one after the cast, or the
+-- same creatures reported again a moment later.
+local function IsPickpocket(guids, now)
+	if pick.waiting and now - pick.at <= PICK_WINDOW and #guids > 0 then
+		pick.waiting, pick.seenAt, pick.guids = false, now, {}
+		for _, guid in ipairs(guids) do
+			pick.guids[guid] = true
+		end
+		return true
+	end
+	if #guids == 0 or now - pick.seenAt > PICK_SAME then
+		return false
+	end
+	for _, guid in ipairs(guids) do
+		if not pick.guids[guid] then
+			return false
+		end
+	end
+	return true
+end
+
+local boxesSeen = {} -- [item GUID] = true: each box counted once
+
 local function OnLootOpened()
 	local db = ns.db
-	if not (db.open and db.open.inside) or not GetLootSourceInfo then
+	if not db.open or not GetLootSourceInfo then
 		return
 	end
-	local corpses, shown = {}, {}
+	local now = ns.Now()
+	local corpses, shown, guids, items = {}, {}, {}, {}
 	local slots = ns.Call(GetNumLootItems) or 0
 	local unread = 0
 	for slot = 1, slots do
@@ -385,7 +476,10 @@ local function OnLootOpened()
 				local npc = ns.NpcID(guid)
 				if npc then
 					corpses[#corpses + 1] = { guid = guid, npc = npc }
-				else
+					guids[#guids + 1] = guid
+				elseif type(guid) == "string" and guid:find("^Item%-") then
+					items[guid] = true
+				elseif type(guid) ~= "string" or not guid:find("^GameObject") then
 					unread = unread + 1
 					NoteOdd(guid, "loot")
 				end
@@ -398,13 +492,42 @@ local function OnLootOpened()
 		end
 		shown[#shown + 1] = entry
 	end
-	ns.Source.Add(pool, ns.Now(), shown, Data.bosses)
+	local inside = db.open.inside
+	local box = next(items) ~= nil and #corpses == 0
+	-- Outside, only a box opened from the bags belongs to the run.
+	if not inside and not box then
+		return
+	end
+	local pocket = inside and IsPickpocket(guids, now)
+	-- The first creature says which instance copy this is (src/Run.lua).
+	if inside and corpses[1] then
+		local _, closed = Run.Copy(db, now, ns.CopyID(corpses[1].guid))
+		if closed then
+			ns.Debug("new instance copy: run split")
+			Announce(closed)
+		end
+	end
+	ns.Source.Add(pool, now, shown, Data.Get(Run.Dungeon(db.open), db).bosses, pocket and "pick" or nil)
+	if box then
+		for guid in pairs(items) do
+			if not boxesSeen[guid] then
+				boxesSeen[guid] = true
+				Run.Boxed(db, now)
+				ns.Debug("opened a box")
+			end
+		end
+	end
+	if pocket then
+		ns.Debug("pickpocket window:", slots, "slot(s)")
+		Changed()
+		return -- a living creature: no corpse, no kill, no gathering
+	end
 	local itemIDs = {}
 	for _, entry in ipairs(shown) do
 		itemIDs[#itemIDs + 1] = entry.item
 	end
 	GatherWindow(itemIDs)
-	if unread > 0 or (slots > 0 and #corpses == 0) then
+	if unread > 0 or (slots > 0 and #corpses == 0 and not box) then
 		ns.Debug("loot window:", slots, "slot(s),", #corpses, "creature source(s),", unread, "unreadable")
 	end
 	Tracker.Count(corpses, "loot")
@@ -422,12 +545,19 @@ local function OnMoney()
 	if lastMoney then
 		local delta = money - lastMoney
 		local split
-		if not atMerchant and delta > 0 and ns.db.open and ns.db.open.inside then
+		local open = ns.db.open
+		if not atMerchant and delta > 0 and open
+			and (open.inside or ns.Source.Pending(pool, ns.Now(), "box")) then
 			split = ns.Source.ClaimCoin(pool, ns.Now(), delta)
 		end
 		if Run.Money(ns.db, ns.Now(), delta, atMerchant, split) then
-			ns.Debug(atMerchant and "merchant" or "coin", ns.Coins(delta), split
-				and ("boss " .. split.boss .. " mob " .. split.mob .. " other " .. split.other) or "")
+			local parts = {}
+			for _, kind in ipairs(ns.Source.KINDS) do
+				if split and (split[kind] or 0) > 0 then
+					parts[#parts + 1] = kind .. " " .. split[kind]
+				end
+			end
+			ns.Debug(atMerchant and "merchant" or "coin", ns.Coins(delta), table.concat(parts, " "))
 			if not atMerchant and delta > 0 and ns.UI then
 				ns.Protect(ns.UI.Gained, "coin", delta)
 			end
@@ -459,15 +589,15 @@ function Tracker.NewSession()
 end
 
 function Tracker.ResetInstance()
-	if InMaraudon() then
-		ns.Print("You are inside Maraudon. Leave first, then reset.")
+	if CurrentDungeon() then
+		ns.Print("You are inside a dungeon. Leave first, then reset.")
 		return
 	end
 	if type(ResetInstances) ~= "function" then
 		ns.Print("This client does not let addons reset instances. Use your portrait menu.")
 		return
 	end
-	-- The game answers in chat ("Maraudon has been reset"), which is also what
+	-- The game answers in chat ("<dungeon> has been reset"), which is also what
 	-- tells the tracker that the next entry is a new run.
 	if not pcall(ResetInstances) then
 		ns.Print("The game refused the reset. Use your portrait menu.")
@@ -487,6 +617,8 @@ function Tracker.Start()
 		ns.After(2, Tracker.CheckZone)
 	end)
 	ns.On("ZONE_CHANGED_NEW_AREA", Tracker.CheckZone)
+	-- Moving about inside: the map id that tells SM's wings apart can arrive late.
+	ns.On("ZONE_CHANGED_INDOORS", Tracker.CheckZone)
 
 	ns.On("CHAT_MSG_SYSTEM", function(text)
 		text = ns.Plain(text)
@@ -501,7 +633,9 @@ function Tracker.Start()
 			ns.Debug("too many instances", isNew)
 			Changed()
 		end
-		if instance and (not ns.db.instanceName or instance == ns.db.instanceName) then
+		-- Only a reset of the open run's instance makes its next entry a new run.
+		local open = ns.db.open
+		if instance and open and (not open.instanceName or instance == open.instanceName) then
 			Run.Reset(ns.db)
 			ns.Debug("reset seen:", instance)
 		end

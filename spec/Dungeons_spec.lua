@@ -185,4 +185,25 @@ describe("Runs in any dungeon", function()
 		local r = Stats.Records(db, T + 1200, "dire")
 		assert.equal(100, r.fastestClear.time)
 	end)
+
+	it("brings an older save up to date, keeping its route as the player left it", function()
+		local old = {
+			runs = { { id = 1, kills = {} } },
+			open = { id = 2, kills = {} },
+			route = { [12201] = true },
+			instanceName = "Maraudon",
+		}
+		Run.Migrate(old)
+		assert.equal("maraudon", old.runs[1].dungeon)
+		assert.equal("maraudon", old.open.dungeon)
+		assert.equal("Maraudon", old.open.instanceName)
+		assert.same({ [12201] = true }, ns.Data.Route(old, "maraudon"))
+		assert.is_nil(old.route)
+		assert.is_nil(old.instanceName)
+		-- An emptied route stays empty, and running it again changes nothing.
+		local emptied = { runs = {}, route = {} }
+		Run.Migrate(emptied)
+		Run.Migrate(emptied)
+		assert.same({}, ns.Data.Route(emptied, "maraudon"))
+	end)
 end)

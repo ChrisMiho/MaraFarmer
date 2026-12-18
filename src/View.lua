@@ -585,7 +585,9 @@ local function Chart(db, runs)
 	return chart
 end
 
--- Runs: columns (route boss names) and rows = { id, number, char, started, time,
+-- Runs: columns (the focus dungeon's route boss names) and rows = { id, number,
+-- char, started, dungeon (name), elsewhere (another dungeon's run: its splits are
+-- "-"), routed (its dungeon has a route), time,
 -- cleared, splits (one per column), gold, est, deaths, best (fastest clear), open,
 -- cycle / waited (text) and cycleValue / timeValue (seconds, nil when unknown) },
 -- killTimes (the latest run against the fastest clear, see VsBest) and chart.
@@ -610,6 +612,7 @@ function View.Runs(db, now, sessionID)
 		v.rows[i] = {
 			id = run.id, number = "#" .. i, char = run.char, started = Date(stamp, run.startAt),
 			dungeon = Data.Name(Run.Dungeon(run), db), elsewhere = not here or nil,
+			routed = next(Data.Route(db, Run.Dungeon(run))) ~= nil,
 			time = ns.Duration(Run.Time(run, now)), cleared = run.clearAt ~= nil, splits = splits,
 			gold = Money(Run.Market(run)), est = Run.Market(run) > Run.Gold(run), deaths = tostring(run.deaths),
 			best = run == fastest, open = run == db.open,
