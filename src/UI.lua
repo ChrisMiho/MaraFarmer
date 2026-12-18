@@ -51,6 +51,7 @@ local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
+local TRASH = "Interface\\AddOns\\MaraFarmer\\media\\trash" -- made by scripts/make_icons.py
 local COLOUR = { colour = true }
 -- Legend words: the source labels (Stats.LABELS), shortened where they would crowd 250 px.
 local LEGEND = setmetatable({ herb = "Herbs", coin = "Coin" }, { __index = ns.Stats.LABELS })
@@ -274,11 +275,30 @@ local function ApplyMouse()
 	frame:EnableMouse(on)
 	w.bar:EnableMouse(on)
 	w.reset:EnableMouse(on)
+	w.trash:EnableMouse(on)
 	w.window:EnableMouse(on)
 	w.pips:EnableMouse(on)
 	w.fold:EnableMouse(on)
 	w.graphSwitch:EnableMouse(on)
 	w.chart:SetMouse(on)
+end
+
+-- The trash can shows only when turned on; the timer sits left of whichever of it
+-- and the reset button is the last icon.
+local function PlaceTrash()
+	local on = ns.db.hud.trash and true or false
+	w.trash:SetShown(on)
+	if w.timer then
+		w.timer:ClearAllPoints()
+		w.timer:SetPoint("RIGHT", on and w.trash or w.reset, "LEFT", -8, 0)
+	end
+end
+
+function UI.SetTrash(on)
+	ns.db.hud.trash = on and true or false
+	if frame then
+		PlaceTrash()
+	end
 end
 
 function UI.SetLocked(locked)
@@ -412,9 +432,24 @@ local function BuildHeader()
 			ns.Tracker.ResetInstance()
 		end)
 	w.reset:SetPoint("RIGHT", w.window, "LEFT", -4, 0)
+	-- The trash can, shown only when turned on in settings (db.hud.trash): one click
+	-- destroys one grey, under the same rules as the settings' button (src/Junk.lua).
+	w.trash = IconButton(TRASH, "", function()
+		ns.Junk.DestroyNext()
+	end)
+	w.trash:SetPoint("RIGHT", w.reset, "LEFT", -4, 0)
+	w.trash:HookScript("OnEnter", function(self)
+		local split = ns.Junk.Check()
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Destroy one grey", 1, 1, 1)
+		GameTooltip:AddLine("One per click, from the greys you looted in Maraudon worth under the limit."
+			.. " It cannot be undone.", nil, nil, nil, true)
+		GameTooltip:AddLine(split.can .. " can go, " .. #split.kept .. " kept by the limit.", 1, 0.82, 0)
+		GameTooltip:Show()
+	end)
 
 	w.timer = Text(frame, 13, "RIGHT")
-	w.timer:SetPoint("RIGHT", w.reset, "LEFT", -8, 0)
+	PlaceTrash()
 	w.tick = frame:CreateTexture(nil, "OVERLAY")
 	w.tick:SetSize(12, 12)
 	w.tick:SetPoint("RIGHT", w.timer, "LEFT", -2, 0)

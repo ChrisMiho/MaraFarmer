@@ -6,12 +6,12 @@ local _, ns = ...
 --           cards; under "More" showing the panel on entering, and reset position.
 --   Sounds  on / off, and a small table: each boss loot sound, the gold and silver
 --           a drop must be worth for it (typed), and a button to hear it.
---   Loot    auction prices; the grey-item limit, a check of the bags (how many
---           greys can go, which the limit keeps) and Destroy next grey.
+--   Loot    auction prices; the grey-item limit, the panel's trash can, a check of
+--           the bags (how many greys can go, which the limit keeps) and Destroy next grey.
 --   Route   the dungeon, its bosses as a scrolling tick list (the last one in
 --           kill order in gold), quick picks; under "Troubleshooting" the notes.
--- Every control writes a saved field that existed before; the only one the window
--- adds is db.hud.settingsTab, the tab last open.
+-- Every control writes a saved field that existed before; the only ones the window
+-- adds are db.hud.settingsTab, the tab last open, and db.hud.trash, the trash can.
 --
 -- The window has one fixed size, tall enough for the fullest tab with its fold
 -- open, so opening a fold moves nothing. A fold is always the last thing on its
@@ -1046,6 +1046,11 @@ function Contents.loot(pane)
 	y = Lead(pane, y, "The game allows one destroyed item per click, so this clears your Maraudon greys"
 		.. " one at a time. It cannot be undone.", 3)
 	y = KeepRow(pane, y - 2)
+	y = SwitchRow(pane, y, "Trash can on the panel", "one click destroys one grey worth under the limit", function()
+		return db.hud.trash
+	end, function(on)
+		ns.UI.SetTrash(on)
+	end)
 	y = BagCheck(pane, y - 6)
 	return -y
 end
