@@ -15,10 +15,11 @@ ns.defaults = {
 	-- theme is left nil for "follow the faction" (a nil cannot sit in a defaults table).
 	hud = {
 		shown = true, auto = true, rx = 620, ry = 260,
-		reduceMotion = false, locked = false, clickThrough = false,
-		toasts = true, tab = "overview", settingsTab = "look",
+		scale = 1, reduceMotion = false, locked = false, clickThrough = false,
+		toasts = true, ribbons = true, tab = "overview", settingsTab = "look",
 		graph = true, graphAll = false, -- the panel graph: unfolded, and the last 12 runs
 		trash = false, -- the panel's trash can (destroy next grey); off until turned on in settings
+		cardTime = 10, cardRow = 10000, -- boss card: seconds shown; copper a white/grey stack needs for its own row
 		-- winW / winH: the window's size, left nil until the player resizes it (src/Window.lua)
 	},
 	debug = false,

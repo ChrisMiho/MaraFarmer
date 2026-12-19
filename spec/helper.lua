@@ -22,7 +22,10 @@ function _G.LoadModel()
 	LoadAddonFile("src/Career.lua", ns)
 	LoadAddonFile("src/Lockout.lua", ns)
 	LoadAddonFile("src/Graph.lua", ns)
+	LoadAddonFile("src/Landing.lua", ns)
 	LoadAddonFile("src/Theme.lua", ns)
 	LoadAddonFile("src/View.lua", ns)
+	LoadAddonFile("src/Card.lua", ns)
+	LoadAddonFile("src/Ribbon.lua", ns)
 	return ns
 end

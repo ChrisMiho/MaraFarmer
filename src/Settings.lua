@@ -3,7 +3,9 @@ local _, ns = ...
 -- The settings window, opened from the panel's cog, the window's Settings button or
 -- /mf config. Four small tabs (settings mockup v3, approved by the user):
 --   Look    a theme list; the panel's lock, click-through, animations and drop
---           cards; under "More" showing the panel on entering, and reset position.
+--           cards, with how long a boss card stays and the worth a white or grey
+--           needs for its own row on it; under "More" showing the panel on
+--           entering, and reset position.
 --   Sounds  on / off, and a small table: each boss loot sound, the gold and silver
 --           a drop must be worth for it (typed), and a button to hear it.
 --   Loot    auction prices; the grey-item limit, the panel's trash can, a check of
@@ -36,6 +38,7 @@ local TOP, BOTTOM = 10, 10                -- the body's margins
 local ROW, ROW_SUB = 24, 30               -- a row, and one with a line under its label
 local SECTION = 20
 local SWITCH_W, SWITCH_H, KNOB = 30, 16, 12
+local SLIDER_H = 18                   -- a slider row adds this under its label
 local DROP_H, LIST_ROW, LIST_MAX = 22, 20, 8 -- a dropdown, its list's rows, the most shown at once
 local STRIP_W, STRIP_H = 34, 10           -- a theme's colour strip
 local BOX_W, BOX_H = 34, 18               -- a typed amount
@@ -205,6 +208,72 @@ local function SwitchRow(pane, y, label, sub, get, set, warn)
 	end)
 	drawers[#drawers + 1] = function(t, animate)
 		sw.Set(get() and true or false, t, animate)
+	end
+	return y - height
+end
+
+-- A label with a value to its right and a slider under it. `get()` gives the saved
+-- number, `set(value)` takes a new one while the thumb moves, and `format(value)`
+-- is the text shown on the right. min, max and step are in the same units as get.
+local function SliderRow(pane, y, label, min, max, step, get, set, format)
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	local height = ROW + SLIDER_H
+	row:SetHeight(height)
+	local name = Text(row, 12)
+	name:SetPoint("TOPLEFT", 0, -5)
+	name:SetText(label)
+	local shown = Text(row, 12)
+	shown:SetPoint("TOPRIGHT", 0, -5)
+	shown:SetJustifyH("RIGHT")
+	local slider = CreateFrame("Slider", nil, row)
+	slider:SetOrientation("HORIZONTAL")
+	slider:SetPoint("TOPLEFT", 0, -ROW - 2)
+	slider:SetPoint("TOPRIGHT", 0, -ROW - 2)
+	slider:SetHeight(SLIDER_H - 6)
+	slider:SetMinMaxValues(min, max)
+	slider:SetValueStep(step)
+	slider:SetObeyStepOnDrag(true)
+	local track = Solid(slider, "BACKGROUND")
+	track:SetPoint("LEFT", 0, 0)
+	track:SetPoint("RIGHT", 0, 0)
+	track:SetHeight(4)
+	local fill = Solid(slider, "ARTWORK")
+	fill:SetPoint("LEFT", track, "LEFT", 0, 0)
+	fill:SetHeight(4)
+	local thumb = Solid(slider, "OVERLAY")
+	thumb:SetSize(10, 14)
+	slider:SetThumbTexture(thumb)
+	local painting = false
+	local function Show(value)
+		shown:SetText(format(value))
+		local span = max - min
+		local share = span > 0 and (value - min) / span or 0
+		fill:SetWidth(math.max(1, (INNER) * share))
+	end
+	slider:SetScript("OnValueChanged", function(_, value)
+		if painting then
+			return
+		end
+		ns.Protect(function()
+			value = math.floor((value - min) / step + 0.5) * step + min
+			if value ~= get() then
+				set(value)
+				Changed()
+			end
+		end)
+	end)
+	drawers[#drawers + 1] = function(t)
+		Ink(name, t.text)
+		Ink(shown, t.muted)
+		Fill(track, WHITE, 0.12)
+		Fill(fill, t.accent2, 0.7)
+		Fill(thumb, t.accent2, 1)
+		painting = true
+		slider:SetValue(get())
+		painting = false
+		Show(get())
 	end
 	return y - height
 end
@@ -606,6 +675,54 @@ local function SoundRow(pane, y, name, colour, kind, which)
 	return y - ROW
 end
 
+-- The boss card's row threshold (db.hud.cardRow, copper): the label, and under it
+-- gold and silver boxes like the sound table's, then "or more".
+local function CardRowRow(pane, y)
+	local db = ns.db
+	local row = CreateFrame("Frame", nil, pane)
+	row:SetPoint("TOPLEFT", 0, y)
+	row:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+	local height = ROW + BOX_H + 4
+	row:SetHeight(height)
+	local label = Text(row, 12)
+	label:SetPoint("TOPLEFT", 0, -5)
+	label:SetText("Own row for whites and greys worth")
+	local gold, silver
+	local function Commit()
+		local value = ns.ParseAmount(gold:GetText(), silver:GetText())
+		if value then
+			db.hud.cardRow = value
+		end
+		Changed()
+	end
+	gold = AmountBox(row, 3, Commit)
+	gold:SetPoint("TOPLEFT", 0, -ROW)
+	local g = CoinLetter(row, "g")
+	g:SetPoint("LEFT", gold, "RIGHT", 2, 0)
+	silver = AmountBox(row, 2, Commit)
+	silver:SetWidth(BOX_W - 8)
+	silver:SetPoint("LEFT", g, "RIGHT", 4, 0)
+	local s = CoinLetter(row, "s")
+	s:SetPoint("LEFT", silver, "RIGHT", 2, 0)
+	local more = Text(row, 10)
+	more:SetPoint("LEFT", s, "RIGHT", 5, 0)
+	more:SetText("or more")
+	drawers[#drawers + 1] = function(t)
+		Ink(label, t.text)
+		Ink(more, t.muted)
+		gold.Paint(t)
+		silver.Paint(t)
+		local goldText, silverText = Whole(tonumber(db.hud.cardRow) or ns.Card.THRESHOLD)
+		if not gold:HasFocus() then
+			gold:SetText(goldText)
+		end
+		if not silver:HasFocus() then
+			silver:SetText(silverText)
+		end
+	end
+	return y - height
+end
+
 local function SoundTable(pane, y)
 	local head1, head2 = Text(pane, 9), Text(pane, 9)
 	head1:SetPoint("TOPLEFT", 0, y)
@@ -1003,6 +1120,13 @@ function Contents.look(pane)
 	picker:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
 	y = y - DROP_H - 10
 	y = Section(pane, y, "Panel")
+	y = SliderRow(pane, y, "Panel size", 80, 200, 5, function()
+		return math.floor(ns.View.Scale(db.hud.scale) * 100 + 0.5)
+	end, function(value)
+		ns.UI.SetScale(value / 100)
+	end, function(value)
+		return value .. "%"
+	end)
 	y = SwitchRow(pane, y, "Lock in place", nil, function()
 		return db.hud.locked
 	end, function(on)
@@ -1018,11 +1142,25 @@ function Contents.look(pane)
 	end, function(on)
 		db.hud.reduceMotion = not on
 	end)
-	y = SwitchRow(pane, y, "Drop cards", "a card under the panel for blue, epic or valuable drops", function()
-		return db.hud.toasts ~= false
+	y = SwitchRow(pane, y, "Drop cards", "boss loot cards, and a card for blue, epic or valuable mob drops",
+		function()
+			return db.hud.toasts ~= false
+		end, function(on)
+			db.hud.toasts = on
+		end)
+	y = SwitchRow(pane, y, "Ribbons", "richest run, kill milestones and session start", function()
+		return db.hud.ribbons ~= false
 	end, function(on)
-		db.hud.toasts = on
+		db.hud.ribbons = on
 	end)
+	y = SliderRow(pane, y, "Card stays for", 4, 30, 1, function()
+		return math.min(30, math.max(4, tonumber(db.hud.cardTime) or 10))
+	end, function(value)
+		db.hud.cardTime = value
+	end, function(value)
+		return value .. " s"
+	end)
+	y = CardRowRow(pane, y)
 	local more
 	more, y = Fold(pane, y, "More")
 	y = SwitchRow(more, y, "Show the panel when I enter the dungeon", "brings it back if you hid it with /mf",

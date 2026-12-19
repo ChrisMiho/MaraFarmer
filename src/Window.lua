@@ -334,7 +334,7 @@ local function OverviewHeader(pane, db, h)
 		end
 		local pct = Get(pane, "ovDelta", Label(11))
 		At(pane, pct, x, 19)
-		pct:SetText(Code(c) .. d.pct .. "|r vs avg")
+		pct:SetText(Code(c) .. d.pct .. "|r vs all-time")
 		Ink(pct, theme.muted)
 	end
 
